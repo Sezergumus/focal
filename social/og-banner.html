@@ -1,0 +1,217 @@
+<!doctype html>
+<!--
+  Source for og-image.png (1200x630, the social share card).
+  Re-render from the project root with Chrome/Edge:
+    chrome --headless --disable-gpu --hide-scrollbars --window-size=1200,630 \
+      --virtual-time-budget=6000 --screenshot=og-image.png social/og-banner.html
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Focal OG banner</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;1,6..72,400;1,6..72,500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1200px; height: 630px; overflow: hidden; background: #2b1d3b; }
+
+      .card {
+        position: relative;
+        width: 1200px;
+        height: 630px;
+        overflow: hidden;
+        background: linear-gradient(180deg, #3a2757 0%, #6c3f69 38%, #b8697a 70%, #eba082 100%);
+        font-family: "Plus Jakarta Sans", sans-serif;
+        color: #fff4e6;
+      }
+
+      /* soft glow around the lamp */
+      .glow {
+        position: absolute;
+        left: 600px; top: 40px;
+        width: 760px; height: 760px;
+        background: radial-gradient(circle, rgba(255, 214, 150, 0.55) 0%, rgba(255, 190, 130, 0.22) 32%, rgba(255, 190, 130, 0) 62%);
+      }
+      .stars { position: absolute; inset: 0; }
+      .scene { position: absolute; inset: 0; }
+
+      /* left-side readability veil */
+      .veil {
+        position: absolute; inset: 0;
+        background: linear-gradient(90deg, rgba(34, 22, 52, 0.62) 0%, rgba(34, 22, 52, 0.38) 42%, rgba(34, 22, 52, 0) 68%);
+      }
+
+      .content {
+        position: absolute;
+        left: 76px; top: 0; bottom: 0;
+        width: 640px;
+        display: flex; flex-direction: column; justify-content: center;
+      }
+      .brand {
+        display: flex; align-items: center; gap: 16px;
+        margin-bottom: 30px;
+      }
+      .brand img { width: 56px; height: 56px; }
+      .brand span {
+        font-family: "JetBrains Mono", monospace;
+        font-weight: 600; font-size: 22px;
+        letter-spacing: 0.42em; text-transform: uppercase;
+        color: #ffd9a0;
+      }
+      h1 {
+        font-family: "Newsreader", Georgia, serif;
+        font-weight: 500;
+        font-size: 74px; line-height: 1.04; letter-spacing: -0.02em;
+        color: #fff4e6;
+        text-shadow: 0 2px 28px rgba(30, 14, 46, 0.45);
+      }
+      h1 em { font-style: italic; font-weight: 400; color: #ffcf7a; }
+      .sub {
+        margin-top: 26px;
+        font-size: 26px; line-height: 1.4; font-weight: 500;
+        color: #f2e4f0;
+        text-shadow: 0 1px 14px rgba(30, 14, 46, 0.5);
+      }
+      .lanterns { display: flex; gap: 14px; margin-top: 38px; }
+      .lanterns i {
+        width: 16px; height: 16px; border-radius: 50%;
+        background: radial-gradient(circle at 40% 35%, #fff9e6, #ffcf7a 60%, #e89a52);
+        box-shadow: 0 0 14px 3px rgba(255, 207, 122, 0.65);
+      }
+
+      .url {
+        position: absolute; right: 56px; bottom: 34px;
+        font-family: "JetBrains Mono", monospace; font-weight: 600;
+        font-size: 19px; letter-spacing: 0.06em;
+        color: #fff4e6;
+        padding: 10px 20px;
+        border-radius: 999px;
+        background: rgba(34, 22, 52, 0.55);
+        border: 1px solid rgba(255, 217, 160, 0.5);
+      }
+      .frame {
+        position: absolute; inset: 14px;
+        border: 1px solid rgba(255, 236, 214, 0.22);
+        border-radius: 22px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="glow"></div>
+      <svg class="stars" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg" id="stars"></svg>
+
+      <svg class="scene" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="beam-r" x1="0" x2="1">
+            <stop offset="0" stop-color="#fff3d2" stop-opacity="0.85" />
+            <stop offset="1" stop-color="#ffd9a0" stop-opacity="0" />
+          </linearGradient>
+          <linearGradient id="beam-l" x1="1" x2="0">
+            <stop offset="0" stop-color="#fff3d2" stop-opacity="0.7" />
+            <stop offset="1" stop-color="#ffd9a0" stop-opacity="0" />
+          </linearGradient>
+          <linearGradient id="hill-back" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#6a3d68" />
+            <stop offset="1" stop-color="#4a2c5c" />
+          </linearGradient>
+          <linearGradient id="hill-front" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#3a2550" />
+            <stop offset="1" stop-color="#241638" />
+          </linearGradient>
+          <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#ffe6b0" />
+            <stop offset="0.5" stop-color="#d9a85b" />
+            <stop offset="1" stop-color="#8c622b" />
+          </linearGradient>
+          <linearGradient id="tower" x1="0" x2="1">
+            <stop offset="0" stop-color="#fbe7d4" />
+            <stop offset="0.55" stop-color="#e8c6c4" />
+            <stop offset="1" stop-color="#a98aa8" />
+          </linearGradient>
+          <radialGradient id="lamp" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stop-color="#ffffff" />
+            <stop offset="0.35" stop-color="#fff0b8" />
+            <stop offset="1" stop-color="#ffcf7a" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="sea" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#f0a888" stop-opacity="0" />
+            <stop offset="1" stop-color="#7a4670" stop-opacity="0.25" />
+          </linearGradient>
+        </defs>
+
+        <!-- sun-lit sea band -->
+        <rect x="0" y="470" width="1200" height="160" fill="url(#sea)" />
+
+        <!-- beams from the lantern at (930, 215) -->
+        <polygon points="930,215 1260,120 1260,310" fill="url(#beam-r)" />
+        <polygon points="930,215 540,130 540,300" fill="url(#beam-l)" opacity="0.8" />
+
+        <!-- back hills -->
+        <path d="M0 520 C 140 470, 260 480, 380 505 S 640 540, 760 500 S 1000 440, 1200 480 L1200 630 L0 630Z" fill="url(#hill-back)" />
+
+        <!-- headland the lighthouse stands on -->
+        <path d="M640 630 C 700 560, 790 520, 850 505 L1010 505 C 1090 515, 1150 560, 1200 585 L1200 630Z" fill="url(#hill-front)" />
+        <path d="M0 585 C 160 555, 300 575, 430 600 S 560 625, 640 630 L0 630Z" fill="url(#hill-front)" />
+
+        <!-- lighthouse -->
+        <g>
+          <!-- tower -->
+          <path d="M898 506 L912 286 L948 286 L962 506Z" fill="url(#tower)" />
+          <!-- soft dusk bands -->
+          <path d="M905 410 L955 410 L957 438 L903 438Z" fill="#8a5a86" opacity="0.85" />
+          <path d="M909 335 L951 335 L952.5 361 L907.5 361Z" fill="#8a5a86" opacity="0.85" />
+          <!-- door -->
+          <path d="M922 506 V482 a8 8 0 0 1 16 0 V506Z" fill="#3a2550" />
+          <!-- gallery -->
+          <rect x="896" y="276" width="68" height="10" rx="3" fill="url(#brass)" />
+          <rect x="902" y="268" width="56" height="8" rx="2" fill="#3a2550" opacity="0.9" />
+          <!-- lantern room -->
+          <path d="M910 268 V232 a20 20 0 0 1 40 0 V268Z" fill="#2c1d44" stroke="url(#brass)" stroke-width="3" />
+          <!-- roof -->
+          <path d="M904 214 a26 26 0 0 1 52 0Z" fill="url(#brass)" />
+          <circle cx="930" cy="184" r="4" fill="#ffe6b0" />
+          <!-- lamp glow -->
+          <circle cx="930" cy="240" r="48" fill="url(#lamp)" />
+          <path d="M930 218 L934 236 L952 240 L934 244 L930 262 L926 244 L908 240 L926 236Z" fill="#fffdf5" />
+        </g>
+      </svg>
+
+      <div class="veil"></div>
+
+      <div class="content">
+        <div class="brand">
+          <img src="../favicon.svg" alt="" />
+          <span>Focal</span>
+        </div>
+        <h1>Eight small instruments, <em>tuned gently</em> each day.</h1>
+        <p class="sub">A calm daily puzzle collection by a quiet lighthouse.<br />No timers. No sirens. No failures.</p>
+        <div class="lanterns"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+
+      <div class="url">focal.sezergumus.dev</div>
+      <div class="frame"></div>
+    </div>
+
+    <script>
+      // deterministic sparse stars in the upper sky
+      let s = 7;
+      const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+      const svg = document.getElementById("stars");
+      for (let i = 0; i < 70; i++) {
+        const x = rnd() * 1200, y = rnd() * 300;
+        const r = 0.7 + rnd() * 1.5;
+        const o = (0.25 + rnd() * 0.55) * (1 - y / 360);
+        const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        c.setAttribute("cx", x.toFixed(1)); c.setAttribute("cy", y.toFixed(1));
+        c.setAttribute("r", r.toFixed(2)); c.setAttribute("fill", "#fff4e6");
+        c.setAttribute("opacity", o.toFixed(2));
+        svg.appendChild(c);
+      }
+    </script>
+  </body>
+</html>

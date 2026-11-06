@@ -1,0 +1,27 @@
+# Unpublished writing and drafts
+blog/
+
+# Dependencies and build output
+node_modules/
+dist/
+.vercel/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / tool state
+.vscode/
+.idea/
+.claude/
+.antigravity/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

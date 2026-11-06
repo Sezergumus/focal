@@ -1,7 +1,8 @@
 {
   "name": "Focal - The Gentle Observatory",
   "short_name": "Focal",
-  "description": "Daily perception and logic puzzles.",
+  "description": "A calm daily puzzle collection: eight small instruments, tuned gently each day.",
+  "categories": ["games", "puzzle", "entertainment"],
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

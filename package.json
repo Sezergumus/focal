@@ -1,7 +1,8 @@
 {
   "name": "focal-daily-puzzles",
   "version": "1.0.0",
-  "description": "Daily Perception & Logic Laboratory: Balance, Sonar, Resonance, Echo",
+  "description": "Focal: a calm daily puzzle collection. Eight small instruments, tuned gently each day.",
+  "private": true,
   "type": "module",
   "scripts": {
     "start": "node server.js"
