@@ -5992,10 +5992,10 @@ font-family: var(--font-serif);
 .sonar-panel .sonar-cell:hover:where(.can-hover *) .cell-empty-dot { background: rgba(155, 209, 229, 0.7); }
 
 .sonar-panel .sonar-cell.is-water {
-  background: linear-gradient(180deg, rgba(60, 92, 120, 0.4), rgba(40, 62, 92, 0.5));
-  border-color: rgba(155, 209, 229, 0.16);
+  background: linear-gradient(180deg, rgba(112, 190, 222, 0.38), rgba(62, 132, 178, 0.4));
+  border-color: rgba(170, 225, 245, 0.38);
 }
-.sonar-panel .water-piece { color: rgba(155, 209, 229, 0.55); }
+.sonar-panel .water-piece { color: #dff5ff; }
 .sonar-panel .water-svg path { animation: snRipple 3.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
 @keyframes snRipple { 0%, 100% { transform: translateX(-1.5px); } 50% { transform: translateX(1.5px); } }
 
@@ -7881,8 +7881,8 @@ body[data-game]:has(.game-panel.is-solved) .sky::after { opacity: 1; }
 
 /* Empty squares are easier to see */
 .sonar-panel .sonar-cell.is-empty {
-  background: rgba(var(--card-rgb), 0.72);
-  border-color: rgba(255, 244, 230, 0.2);
+  background: rgba(var(--card-rgb), 0.45);
+  border-color: rgba(255, 244, 230, 0.15);
 }
 .px-cell-inner { border-color: rgba(255, 244, 230, 0.16); }
 
@@ -8088,9 +8088,17 @@ body[data-game]:has(.game-panel.is-solved) .sky::after { opacity: 1; }
 
   /* Hub: short cards  /* Status on top, board in the middle, controls at the thumb. Pages taller than the screen keep
      the controls in reach. */
-  body[data-game] { overflow: visible; } /* the root scrolls, so the controls can stick */
+  /* The root scrolls, so the controls can stick. The page is exactly as tall as what the browser
+     bars leave visible: 100vh counts the space behind them and left a gap under the controls */
+  body[data-game] { overflow: visible; min-height: 100svh; min-height: 100dvh; }
+  /* The sky already reaches behind the bars, so nothing bare shows while they slide away */
+  body[data-game] .sky { bottom: auto; height: 100vh; height: 100lvh; }
   body[data-game] .studio-shell { padding-bottom: 0; }
-  body[data-game] .game-panel { min-height: calc(100svh - 74px - env(safe-area-inset-top)); gap: 14px; }
+  body[data-game] .game-panel {
+    min-height: calc(100svh - 74px - env(safe-area-inset-top));
+    min-height: calc(100dvh - 74px - env(safe-area-inset-top));
+    gap: 14px;
+  }
   body[data-game] .status-line { padding: 0 4px; box-sizing: border-box; }
   .game-controls { margin-top: auto; position: sticky; bottom: 0; z-index: 30; padding: 10px 0 max(14px, env(safe-area-inset-bottom)); }
   .game-controls::before {
