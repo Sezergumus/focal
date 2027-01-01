@@ -1,6 +1,6 @@
 // Network-first for the app itself so edits and deploys show up right away;
 // the cache is only the offline fallback. Bump CACHE if you ever change the strategy.
-const CACHE = "focal-v1";
+const CACHE = "focal-v2";
 
 const SHELL = [
   "./",
@@ -25,8 +25,10 @@ const SHELL = [
   "./js/main.js",
   "./js/observatory-audio.js",
   "./js/observatory-main.js",
+  "./js/patch.js",
   "./js/pwa-install.js",
   "./js/rng.js",
+  "./js/touch.js",
 ];
 
 const FONT_HOSTS = ["fonts.googleapis.com", "fonts.gstatic.com"];

@@ -171,7 +171,10 @@ class Atmosphere {
     const s = this.currentSky;
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    const set = (k, v) => root.style.setProperty(k, v);
+    // Each write restyles the whole page, so skip values that did not move since the last minute
+    const set = (k, v) => {
+      if (root.style.getPropertyValue(k) !== v) root.style.setProperty(k, v);
+    };
 
     set('--sky-top', s.top);
     set('--sky-mid', s.mid);

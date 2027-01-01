@@ -8,6 +8,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { hasPanel, patchPanel } from "./patch.js";
 
 const GRID_SIZE = 6;
 const HALF = 3; // 3 Blue (+) and 3 Orange (-) in every row and column
@@ -35,6 +36,7 @@ export class ResonanceGame {
     this.history = []; // board snapshots for undo
     this.lastChanged = null;
     this.inputMode = "cycle"; // "cycle" | "crest" | "trough"
+    this.cellHtml = []; // what each tile looked like in the last render
   }
 
   pushHistory() {
@@ -1026,7 +1028,7 @@ export class ResonanceGame {
     if (val === 1) {
       // Crest: upward wind arch + harmonic echo curve + glowing zenith pearl
       return `
-        <svg viewBox="0 0 40 40" class="rz-wave">
+        <svg viewBox="0 0 40 40" class="rz-wave" data-k="crest">
           <circle cx="20" cy="20" r="16" class="rz-medallion-halo" />
           <circle cx="20" cy="20" r="15.2" class="rz-medallion-ring" />
           <line x1="7" y1="25" x2="33" y2="25" class="rz-wave-horizon" />
@@ -1042,7 +1044,7 @@ export class ResonanceGame {
 
     // Trough: downward valley curve + harmonic echo curve + glowing nadir ember
     return `
-      <svg viewBox="0 0 40 40" class="rz-wave">
+      <svg viewBox="0 0 40 40" class="rz-wave" data-k="trough">
         <circle cx="20" cy="20" r="16" class="rz-medallion-halo" />
         <circle cx="20" cy="20" r="15.2" class="rz-medallion-ring" />
         <line x1="7" y1="15" x2="33" y2="15" class="rz-wave-horizon" />
@@ -1086,14 +1088,21 @@ export class ResonanceGame {
     const totalLines = GRID_SIZE * 2;
     const hasConflict = state.conflicts.size > 0;
 
+    // Only tiles that differ from the last render are rebuilt, so a full board costs the same as
+    // an empty one
+    const drawn = hasPanel(this) ? this.cellHtml : [];
+    this.cellHtml = [];
     let gridHtml = "";
     for (let r = 0; r < GRID_SIZE; r++) {
       for (let c = 0; c < GRID_SIZE; c++) {
-        gridHtml += this.renderCell(r, c, state);
+        const html = this.renderCell(r, c, state);
+        const same = drawn[this.cellHtml.length] === html;
+        gridHtml += same ? `<div class="rz-cell" data-same></div>` : html;
+        this.cellHtml.push(html);
       }
     }
 
-    this.container.innerHTML = `
+    const fresh = patchPanel(this, `
       <div class="game-panel resonance-panel ${this.solved ? "is-solved" : ""}">
         <!-- Atmospheric Wave Interference Chamber -->
         <div class="rz-header">
@@ -1151,7 +1160,7 @@ export class ResonanceGame {
               </button>
             </div>
             <button class="btn-secondary btn-push-right" id="res-undo-btn" ${this.history.length === 0 || this.solved ? "disabled" : ""}>${ico("undo")}<span>undo</span></button>
-            <button class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}" id="res-hint-btn" style="--cooldown-dur: ${remSec > 0 ? remSec : 3}s">
+            <button class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}" id="res-hint-btn" style="--cooldown-dur: 3s">
               <span class="btn-cooldown-wipe"></span>
               <span class="btn-text">hint</span>
             </button>
@@ -1159,52 +1168,10 @@ export class ResonanceGame {
           </div>
         </div>
       </div>
-    `;
+    `);
 
     this.lastChanged = null;
-
-    this.container.querySelectorAll(".rz-cell").forEach((cell) => {
-      const r = Number(cell.dataset.r);
-      const c = Number(cell.dataset.c);
-      cell.addEventListener("click", (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, false);
-      });
-      cell.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, true);
-      });
-    });
-
-    this.container.querySelectorAll(".rz-meter").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.handleMeterClick(btn.dataset.meterType, Number(btn.dataset.meterIdx));
-      });
-    });
-
-    this.container.querySelectorAll(".rz-mode-pill .sonar-mode-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.inputMode = btn.dataset.mode;
-        sound.playClick(460, 0.03);
-        this.render();
-      });
-    });
-
-    this.container
-      .querySelector("#res-hint-btn")
-      ?.addEventListener("click", () => this.giveHint());
-    this.container
-      .querySelector("#res-undo-btn")
-      ?.addEventListener("click", () => this.undo());
-    this.container
-      .querySelector("#res-reset-btn")
-      ?.addEventListener("click", () => this.resetBoard());
-    this.container
-      .querySelector("#res-hint-banner")
-      ?.addEventListener("click", () => {
-        this.hintMessage = null;
-        this.render();
-      });
+    if (fresh) this.bindPanel(fresh);
 
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (isCooldown) {
@@ -1213,6 +1180,41 @@ export class ResonanceGame {
         if (btn) btn.classList.remove("cooldown-active");
       }, remSec * 1000);
     }
+  }
+
+  // Delegated once per panel: cells and buttons are updated in place between renders
+  bindPanel(panel) {
+    panel.addEventListener("click", (e) => {
+      const cell = e.target.closest(".rz-cell");
+      if (cell) return this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), false);
+
+      const mode = e.target.closest(".rz-mode-pill .sonar-mode-btn");
+      if (mode) {
+        this.inputMode = mode.dataset.mode;
+        sound.playClick(460, 0.03);
+        return this.render();
+      }
+
+      if (e.target.closest("#res-hint-banner")) {
+        this.hintMessage = null;
+        return this.render();
+      }
+
+      const btn = e.target.closest("button");
+      if (!btn || btn.disabled) return;
+      if (btn.classList.contains("rz-meter")) {
+        this.handleMeterClick(btn.dataset.meterType, Number(btn.dataset.meterIdx));
+      } else if (btn.id === "res-hint-btn") this.giveHint();
+      else if (btn.id === "res-undo-btn") this.undo();
+      else if (btn.id === "res-reset-btn") this.resetBoard();
+    });
+
+    panel.addEventListener("contextmenu", (e) => {
+      const cell = e.target.closest(".rz-cell");
+      if (!cell) return;
+      e.preventDefault();
+      this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), true);
+    });
   }
 
   renderCell(r, c, state) {
@@ -1241,6 +1243,7 @@ export class ResonanceGame {
 
     return `
       <div class="rz-cell ${val === 1 ? "is-crest" : val === -1 ? "is-trough" : "is-empty"} ${isLocked ? "is-locked" : ""} ${hasConflict ? "is-clash" : ""} ${lineSettled ? "in-settled-line" : ""} ${popped ? "just-changed" : ""} ${hintClass}"
+           style="--z: ${GRID_SIZE * GRID_SIZE - r * GRID_SIZE - c}"
            data-r="${r}" data-c="${c}" title="${isLocked ? "Fixed harmonic anchor" : "Tap to tune wave phase"}">
         ${inner}
         ${hClueHtml}

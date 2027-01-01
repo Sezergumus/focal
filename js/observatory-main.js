@@ -2,6 +2,7 @@
 // Narrative & sensory atmosphere for FOCAL: The Gentle Observatory.
 // A calm hilltop observatory where the player (the Observer) tunes four instruments each day.
 
+import { haptic, isTouch } from "./touch.js";
 import {
   getTodayDateString,
   getDailyIssueNumber,
@@ -52,12 +53,12 @@ const OBSERVATORY_LORE = {
         {
           icon: "02",
           heading: "Keep them apart",
-          text: "Counterweights never touch, not even at the corners. Tap another square of the same inlay to move its weight. Right-click crosses a square out.",
+          text: "Counterweights never touch, not even at the corners. Tap another square of the same inlay to move its weight. On a mouse, right-click crosses a square out; on a phone, switch to cross out.",
         },
         {
           icon: "03",
           heading: "Center the plumb-line",
-          text: "Hover over a square to see where the bubble and plumb-line would drift. Bring the weight to rest at the central pivot.",
+          text: "Hover over a square, or press, hold and glide on a phone, to see where the bubble and plumb-line would drift. Bring the weight to rest at the central pivot.",
         },
       ],
     },
@@ -234,7 +235,7 @@ const OBSERVATORY_LORE = {
         {
           icon: "02",
           heading: "Swap any two vials",
-          text: "Tap a vial to hear its tone, then tap a second to trade places. Neighboring pitches can be a single semitone apart.",
+          text: "Tap a vial to hear its tone as often as you like. Drag it onto another to trade places. Neighboring pitches can be a single semitone apart.",
         },
         {
           icon: "03",
@@ -386,7 +387,13 @@ export class ObservatoryApp {
       setTimeout(() => ripple.remove(), 950);
     });
 
-    // Gentle hover chime on cards
+    // A short tick under the finger when a board square is tapped (Android)
+    document.addEventListener("click", (e) => {
+      if (e.target.closest?.(".rz-cell, .sonar-cell, .denge-cell, .px-mirror, .circuit-tile")) haptic();
+    });
+
+    // Gentle hover chime on cards (skipped on touch, where it would double the tap sound)
+    if (isTouch) return;
     document.querySelectorAll(".instrument-card").forEach((card, index) => {
       card.addEventListener("mouseenter", () => {
         const chord = [392.0, 440.0, 523.25, 587.33];

@@ -6,10 +6,13 @@
 // - Place 1 counterweight in each of the 3 remaining regions.
 // - No two counterweights may touch, not even diagonally.
 // - Hovering over any open cell previews the pendulum swing and center of mass in real time.
+//   On touch, press and hold, then glide: the tower leans live and the weight lands on release.
 
 import { createRNG } from './rng.js';
 import { sound } from './audio.js';
 import { ico } from './icons.js';
+import { patchPanel } from './patch.js';
+import { haptic, reducedMotion } from './touch.js';
 
 const GRID_SIZE = 6;
 const NUM_WEIGHTS = 4;
@@ -18,6 +21,29 @@ const SUM_TARGET = CENTER * NUM_WEIGHTS; // row (and column) indices of a balanc
 const CELL_UNITS = 50; // overlay SVG units per square; the overlay is GRID_SIZE * CELL_UNITS wide
 const OVERLAY_SIZE = GRID_SIZE * CELL_UNITS;
 const OVERLAY_MID = OVERLAY_SIZE / 2;
+
+// Spring that carries the tower from one lean to the next, with a slight overshoot
+const SWAY_STIFFNESS = 170;
+const SWAY_DAMPING = 17;
+
+const HOLD_MS = 170; // press this long before a touch becomes a live preview instead of a tap or scroll
+const HOLD_SLOP = 10; // px of movement that still counts as holding still
+
+const clamp = (v, lim) => Math.max(-lim, Math.min(lim, v));
+
+// Every moving part of the instrument, derived from one lean vector
+function swayView(x, y) {
+  return {
+    tiltY: clamp(x * 3, 13),
+    tiltX: clamp(-y * 3, 13),
+    bubbleX: clamp(x * 11, 44),
+    bubbleY: clamp(y * 2.5, 9),
+    bobX: clamp(x * 4.2, 16),
+    bobY: clamp(y * 4.2, 16),
+    comX: OVERLAY_MID + clamp(x * 16, OVERLAY_MID - 20),
+    comY: OVERLAY_MID + clamp(y * 16, OVERLAY_MID - 20)
+  };
+}
 
 const REGION_PALETTE = [
   {
@@ -69,6 +95,10 @@ export class DengeGame {
     this.lockedEmpty = [];    // 6x6 boolean for pre-placed structural plugs
     this.board = [];          // 6x6: 0 = empty, 1 = weight, 2 = player cross (×)
     this.hoverCell = null;    // {r, c} for live balance preview
+    this.inputMode = 'weight'; // 'weight' | 'mark' (touch only; a mouse marks with right-click)
+    this.sway = { x: 0, y: 0, vx: 0, vy: 0 }; // lean currently on screen
+    this.swayTarget = { x: 0, y: 0 };
+    this.swayFrame = null;
     this.hintHighlights = []; // array of {r, c, isError}
     this.hintMessage = null;
     this.hintIsError = false;
@@ -101,6 +131,7 @@ export class DengeGame {
     this.moves = 0;
     this.hintsUsed = 0;
     this.solved = false;
+    this.inputMode = 'weight';
     this.hoverCell = null;
     this.hintHighlights = [];
     this.hintMessage = null;
@@ -660,10 +691,7 @@ export class DengeGame {
   renderPendulumChamber(state) {
     const isEquilibrium = state.netX === 0 && state.netY === 0 && state.weights.length === NUM_WEIGHTS && state.conflicts.size === 0;
     const hasConflict = state.conflicts.size > 0;
-    const bubbleX = Math.max(-44, Math.min(44, state.netX * 11));
-    const bubbleY = Math.max(-9, Math.min(9, state.netY * 2.5));
-    const bobX = Math.max(-16, Math.min(16, state.netX * 4.2));
-    const bobY = Math.max(-16, Math.min(16, state.netY * 4.2));
+    const { bubbleX, bubbleY, bobX, bobY } = swayView(this.sway.x, this.sway.y);
 
     let ticks = '';
     for (let x = -80; x <= 80; x += 20) {
@@ -751,22 +779,13 @@ export class DengeGame {
   // Board SVG overlay showing subtle brass tension lines from each placed weight to the Center of Mass
   renderBoardOverlaySvg(state) {
     // The grid maps onto an OVERLAY_SIZE square (each cell center is c*CELL_UNITS + CELL_UNITS/2)
-    const comX = Math.max(20, Math.min(OVERLAY_SIZE - 20, OVERLAY_MID + state.netX * 16));
-    const comY = Math.max(20, Math.min(OVERLAY_SIZE - 20, OVERLAY_MID + state.netY * 16));
+    const { comX, comY } = swayView(this.sway.x, this.sway.y);
     const isCentered = state.netX === 0 && state.netY === 0;
-
-    let lines = '';
-    for (const w of state.weights) {
-      const wx = w.c * CELL_UNITS + CELL_UNITS / 2;
-      const wy = w.r * CELL_UNITS + CELL_UNITS / 2;
-      const pal = REGION_PALETTE[w.region];
-      lines += `<line x1="${wx}" y1="${wy}" x2="${comX}" y2="${comY}" stroke="${pal.gem}" class="bl-tension-line ${w.isHover ? 'is-ghost' : ''} ${isCentered ? 'is-centered' : ''}" />`;
-    }
 
     return `
       <svg id="denge-overlay-svg" viewBox="0 0 ${OVERLAY_SIZE} ${OVERLAY_SIZE}" class="bl-board-overlay-svg" preserveAspectRatio="none">
         ${this.renderPivotSvg(state.netX === 0 && state.netY === 0)}
-        <g id="denge-tension-lines">${lines}</g>
+        <g id="denge-tension-lines">${this.renderTensionLines(state)}</g>
         <!-- Center-of-Mass Plumb-Bob Marker on the Board -->
         <g id="denge-com-svg" class="bl-com-marker ${isCentered ? 'is-centered' : ''}" transform="translate(${comX}, ${comY})">
           <circle cx="0" cy="0" r="14" class="bl-com-ring-outer" />
@@ -855,14 +874,12 @@ export class DengeGame {
     const isCooldown = this.hintCooldownUntil && Date.now() < this.hintCooldownUntil;
     const remSec = isCooldown ? Math.max(0.1, (this.hintCooldownUntil - Date.now()) / 1000) : 0;
 
-    const maxTiltDeg = 13;
-    const tiltY = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, state.netX * 3.0));
-    const tiltX = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, -state.netY * 3.0));
+    const { tiltX, tiltY } = swayView(this.sway.x, this.sway.y);
 
     const regionCounts = [0, 0, 0, 0];
     state.realWeights.forEach(w => regionCounts[w.region]++);
 
-    this.container.innerHTML = `
+    const fresh = patchPanel(this, `
       <div class="game-panel denge-panel ${this.solved ? 'is-solved' : ''}">
         <!-- Top Spirit Level & Pendulum Chamber -->
         ${this.renderPendulumChamber(state)}
@@ -898,11 +915,23 @@ export class DengeGame {
 
         <div class="game-footer-bar">
           <div class="quick-tip">
-            one counterweight in each open inlay. They never touch. Right-click crosses a square out.
+            one counterweight in each open inlay. They never touch.
+            <span class="mouse-only">Right-click crosses a square out.</span>
+            <span class="touch-only">Hold and glide to feel the tower lean.</span>
           </div>
-          <div class="action-btns">
+          <div class="action-btns action-btns-split">
+            <div class="sonar-mode-pill touch-only">
+              <button class="sonar-mode-btn ${this.inputMode === 'weight' ? 'active' : ''}" data-mode="weight">
+                <svg viewBox="0 0 14 14" class="mode-icon"><circle cx="7" cy="7" r="5.2" fill="none" stroke="#ffd978" stroke-width="1.6"/><circle cx="7" cy="7" r="2.2" fill="#ffd978"/></svg>
+                weight
+              </button>
+              <button class="sonar-mode-btn ${this.inputMode === 'mark' ? 'active' : ''}" data-mode="mark">
+                <svg viewBox="0 0 14 14" class="mode-icon"><path d="M 3 3 L 11 11 M 11 3 L 3 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                cross out
+              </button>
+            </div>
             <button class="btn-secondary" id="denge-undo-btn" ${this.history.length === 0 || this.solved ? 'disabled' : ''}>${ico("undo")}<span>undo</span></button>
-            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="denge-hint-btn" style="--cooldown-dur: ${remSec > 0 ? remSec : 3}s">
+            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="denge-hint-btn" style="--cooldown-dur: 3s">
               <span class="btn-cooldown-wipe"></span>
               <span class="btn-text">hint</span>
             </button>
@@ -910,43 +939,10 @@ export class DengeGame {
           </div>
         </div>
       </div>
-    `;
+    `);
 
-    // Bind cell click & hover preview listeners
-    this.container.querySelectorAll('.denge-cell').forEach(cellEl => {
-      const r = Number(cellEl.dataset.r);
-      const c = Number(cellEl.dataset.c);
-
-      cellEl.addEventListener('click', (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, false);
-      });
-
-      cellEl.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, true);
-      });
-
-      cellEl.addEventListener('mouseenter', () => {
-        if (this.solved) return;
-        this.hoverCell = { r, c };
-        this.updateHoverVisuals();
-      });
-
-      cellEl.addEventListener('mouseleave', () => {
-        if (this.solved) return;
-        this.hoverCell = null;
-        this.updateHoverVisuals();
-      });
-    });
-
-    this.container.querySelector('#denge-undo-btn')?.addEventListener('click', () => this.undo());
-    this.container.querySelector('#denge-hint-btn')?.addEventListener('click', () => this.giveHint());
-    this.container.querySelector('#denge-reset-btn')?.addEventListener('click', () => this.resetBoard());
-    this.container.querySelector('#denge-hint-banner')?.addEventListener('click', () => {
-      this.hintMessage = null;
-      this.render();
-    });
+    if (fresh) this.bindPanel(fresh);
+    this.swayTo(state.netX, state.netY);
 
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (isCooldown) {
@@ -957,72 +953,216 @@ export class DengeGame {
     }
   }
 
-  // Smoothly update 3D tilt, spirit bubble, plumb-bob, and tension lines on hover without full DOM rebuild
+  // Delegated once per panel: cells and buttons are updated in place between renders
+  bindPanel(panel) {
+    let touchActive = false;
+
+    panel.addEventListener('click', (e) => {
+      const cell = e.target.closest('.denge-cell');
+      if (cell) {
+        return this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), this.inputMode === 'mark');
+      }
+      if (e.target.closest('#denge-hint-banner')) {
+        this.hintMessage = null;
+        return this.render();
+      }
+      const btn = e.target.closest('button');
+      if (!btn || btn.disabled) return;
+      if (btn.dataset.mode) {
+        this.inputMode = btn.dataset.mode;
+        sound.playClick(460, 0.03);
+        this.render();
+      } else if (btn.id === 'denge-undo-btn') this.undo();
+      else if (btn.id === 'denge-hint-btn') this.giveHint();
+      else if (btn.id === 'denge-reset-btn') this.resetBoard();
+    });
+
+    panel.addEventListener('contextmenu', (e) => {
+      const cell = e.target.closest('.denge-cell');
+      if (!cell) return;
+      e.preventDefault();
+      // Android fires this on long press, which is the live preview here
+      if (!touchActive) this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), true);
+    });
+
+    const grid = panel.querySelector('.denge-grid');
+
+    grid.addEventListener('pointerover', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const cell = e.target.closest('.denge-cell');
+      if (cell) this.setHoverCell(Number(cell.dataset.r), Number(cell.dataset.c));
+    });
+    grid.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') this.setHoverCell(null);
+    });
+
+    // Touch: a quick tap stays a click and a swipe still scrolls the page. Holding still for a
+    // moment turns the touch into a live preview that follows the finger.
+    let holdTimer = null;
+    let start = null;
+    let previewing = false;
+
+    const cellAt = (t) => document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.denge-cell');
+    const preview = (cell) => {
+      const changed = this.setHoverCell(cell ? Number(cell.dataset.r) : null, cell ? Number(cell.dataset.c) : null);
+      if (!changed) return;
+      grid.querySelector('.is-target')?.classList.remove('is-target');
+      if (cell && !cell.classList.contains('is-locked')) {
+        cell.classList.add('is-target');
+        haptic(5);
+      }
+    };
+    const stop = () => {
+      clearTimeout(holdTimer);
+      if (previewing) preview(null);
+      previewing = false;
+      start = null;
+      touchActive = false;
+    };
+
+    grid.addEventListener('touchstart', (e) => {
+      stop();
+      if (this.solved || e.touches.length > 1) return;
+      touchActive = true;
+      const t = e.touches[0];
+      start = { x: t.clientX, y: t.clientY, cell: cellAt(t) };
+      if (this.inputMode === 'mark') return;
+      holdTimer = setTimeout(() => {
+        previewing = true;
+        preview(start.cell);
+      }, HOLD_MS);
+    }, { passive: true });
+
+    grid.addEventListener('touchmove', (e) => {
+      if (!start) return;
+      const t = e.touches[0];
+      if (previewing) {
+        if (e.cancelable) e.preventDefault();
+        preview(cellAt(t));
+      } else if (Math.hypot(t.clientX - start.x, t.clientY - start.y) > HOLD_SLOP) {
+        clearTimeout(holdTimer);
+      }
+    }, { passive: false });
+
+    grid.addEventListener('touchend', (e) => {
+      const from = start?.cell;
+      const wasPreviewing = previewing;
+      stop();
+      if (!wasPreviewing) return;
+      e.preventDefault(); // no click after a preview
+      const cell = cellAt(e.changedTouches[0]);
+      if (!cell) return;
+      const r = Number(cell.dataset.r);
+      const c = Number(cell.dataset.c);
+      // Gliding onto an occupied square does nothing; only a press that began there edits it
+      if (this.board[r][c] === 0 || cell === from) {
+        haptic();
+        this.handleCellClick(r, c, false);
+      }
+    });
+    grid.addEventListener('touchcancel', stop);
+  }
+
+  // Returns true when the previewed square changed
+  setHoverCell(r, c) {
+    if (this.solved) return false;
+    const cur = this.hoverCell;
+    if (r === null ? !cur : cur && cur.r === r && cur.c === c) return false;
+    this.hoverCell = r === null ? null : { r, c };
+    this.updateHoverVisuals();
+    return true;
+  }
+
+  swayTo(x, y) {
+    this.swayTarget = { x, y };
+    if (reducedMotion()) {
+      this.sway = { x, y, vx: 0, vy: 0 };
+      this.applySway();
+      return;
+    }
+    if (this.swayFrame) return;
+    let last = performance.now();
+    const step = (now) => {
+      const s = this.sway;
+      const t = this.swayTarget;
+      // Fixed small steps keep the spring stable when a phone drops frames
+      let left = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      while (left > 0) {
+        const dt = Math.min(left, 1 / 120);
+        left -= dt;
+        s.vx += ((t.x - s.x) * SWAY_STIFFNESS - s.vx * SWAY_DAMPING) * dt;
+        s.vy += ((t.y - s.y) * SWAY_STIFFNESS - s.vy * SWAY_DAMPING) * dt;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+      }
+      const resting =
+        Math.hypot(t.x - s.x, t.y - s.y) < 0.004 && Math.hypot(s.vx, s.vy) < 0.02;
+      if (resting) this.sway = { x: t.x, y: t.y, vx: 0, vy: 0 };
+      this.swayFrame = resting ? null : requestAnimationFrame(step);
+      this.applySway();
+    };
+    this.swayFrame = requestAnimationFrame(step);
+  }
+
+  applySway() {
+    const panel = this.panelEl;
+    if (!panel) return;
+    const v = swayView(this.sway.x, this.sway.y);
+    const $ = (sel) => panel.querySelector(sel);
+
+    $('#denge-board-3d').style.transform = `perspective(780px) rotateX(${v.tiltX}deg) rotateY(${v.tiltY}deg)`;
+    $('#denge-bubble-dot').style.transform = `translate(${v.bubbleX}px, ${v.bubbleY}px)`;
+    $('#denge-plumb-bob').style.transform = `translate(${v.bobX}px, ${v.bobY}px)`;
+    $('#denge-plumb-line').setAttribute('x2', v.bobX);
+    $('#denge-plumb-line').setAttribute('y2', v.bobY);
+    $('#denge-com-svg').setAttribute('transform', `translate(${v.comX}, ${v.comY})`);
+    panel.querySelectorAll('.bl-tension-line').forEach((line) => {
+      line.setAttribute('x2', v.comX);
+      line.setAttribute('y2', v.comY);
+    });
+  }
+
+  destroy() {
+    if (this.swayFrame) cancelAnimationFrame(this.swayFrame);
+    if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
+    this.swayFrame = null;
+    this.hintCooldownTimer = null;
+    this.hoverCell = null;
+    this.sway = { x: 0, y: 0, vx: 0, vy: 0 };
+  }
+
+  renderTensionLines(state) {
+    const { comX, comY } = swayView(this.sway.x, this.sway.y);
+    const isCentered = state.netX === 0 && state.netY === 0;
+    return state.weights
+      .map((w) => {
+        const wx = w.c * CELL_UNITS + CELL_UNITS / 2;
+        const wy = w.r * CELL_UNITS + CELL_UNITS / 2;
+        return `<line x1="${wx}" y1="${wy}" x2="${comX}" y2="${comY}" stroke="${REGION_PALETTE[w.region].gem}" class="bl-tension-line ${w.isHover ? 'is-ghost' : ''} ${isCentered ? 'is-centered' : ''}" />`;
+      })
+      .join('');
+  }
+
+  // Live preview: refresh the lines and caption, then let the spring carry the tower over
   updateHoverVisuals() {
+    const panel = this.panelEl;
+    if (!panel) return;
     const state = this.evaluateState(true);
-    const maxTiltDeg = 13;
-    const tiltY = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, state.netX * 3.0));
-    const tiltX = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, -state.netY * 3.0));
-    const bubbleX = Math.max(-44, Math.min(44, state.netX * 11));
-    const bubbleY = Math.max(-9, Math.min(9, state.netY * 2.5));
-    const bobX = Math.max(-16, Math.min(16, state.netX * 4.2));
-    const bobY = Math.max(-16, Math.min(16, state.netY * 4.2));
+    const isCentered = state.netX === 0 && state.netY === 0;
+    const isEquilibrium = isCentered && state.weights.length === NUM_WEIGHTS && state.conflicts.size === 0;
 
-    const board3d = this.container.querySelector('#denge-board-3d');
-    const bubbleDot = this.container.querySelector('#denge-bubble-dot');
-    const plumbLine = this.container.querySelector('#denge-plumb-line');
-    const plumbBob = this.container.querySelector('#denge-plumb-bob');
-    const guidance = this.container.querySelector('#denge-guidance-text');
-    const chamber = this.container.querySelector('#denge-chamber');
-    const overlaySvg = this.container.querySelector('#denge-overlay-svg');
-
-    if (board3d) {
-      board3d.style.transform = `perspective(780px) rotateX(${tiltX}deg) rotateY(${tiltY}deg)`;
-    }
-    if (bubbleDot) {
-      bubbleDot.style.transform = `translate(${bubbleX}px, ${bubbleY}px)`;
-    }
-    if (plumbLine) {
-      plumbLine.setAttribute('x2', String(bobX));
-      plumbLine.setAttribute('y2', String(bobY));
-    }
-    if (plumbBob) {
-      plumbBob.style.transform = `translate(${bobX}px, ${bobY}px)`;
-    }
-    if (chamber) {
-      const isEquilibrium = state.netX === 0 && state.netY === 0 && state.weights.length === NUM_WEIGHTS && state.conflicts.size === 0;
-      chamber.classList.toggle('is-still', isEquilibrium);
-    }
-    if (guidance) {
-      guidance.innerHTML = this.getBalanceGuidance(
-        state.netX,
-        state.netY,
-        state.weights.length,
-        state.conflicts.size > 0,
-        Boolean(state.hoverPreview)
-      );
-    }
-    if (overlaySvg) {
-      const comX = Math.max(20, Math.min(OVERLAY_SIZE - 20, OVERLAY_MID + state.netX * 16));
-      const comY = Math.max(20, Math.min(OVERLAY_SIZE - 20, OVERLAY_MID + state.netY * 16));
-      const isCentered = state.netX === 0 && state.netY === 0;
-      const linesGroup = overlaySvg.querySelector('#denge-tension-lines');
-      const comGroup = overlaySvg.querySelector('#denge-com-svg');
-      if (linesGroup) {
-        let lines = '';
-        for (const w of state.weights) {
-          const wx = w.c * CELL_UNITS + CELL_UNITS / 2;
-          const wy = w.r * CELL_UNITS + CELL_UNITS / 2;
-          const pal = REGION_PALETTE[w.region];
-          lines += `<line x1="${wx}" y1="${wy}" x2="${comX}" y2="${comY}" stroke="${pal.gem}" class="bl-tension-line ${w.isHover ? 'is-ghost' : ''} ${isCentered ? 'is-centered' : ''}" />`;
-        }
-        linesGroup.innerHTML = lines;
-      }
-      if (comGroup) {
-        comGroup.setAttribute('transform', `translate(${comX}, ${comY})`);
-        comGroup.classList.toggle('is-centered', isCentered);
-      }
-    }
+    panel.querySelector('#denge-chamber').classList.toggle('is-still', isEquilibrium);
+    panel.querySelector('#denge-guidance-text').innerHTML = this.getBalanceGuidance(
+      state.netX,
+      state.netY,
+      state.weights.length,
+      state.conflicts.size > 0,
+      Boolean(state.hoverPreview)
+    );
+    panel.querySelector('#denge-tension-lines').innerHTML = this.renderTensionLines(state);
+    panel.querySelector('#denge-com-svg').classList.toggle('is-centered', isCentered);
+    this.swayTo(state.netX, state.netY);
   }
 
   renderGridCells(state) {

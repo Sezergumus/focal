@@ -5,6 +5,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { isTouch } from "./touch.js";
 
 const MIN_STAR_GAP = 10; // stars cannot be stacked on top of one another
 
@@ -49,6 +50,7 @@ export class KnotGame {
     this.draggedNodeId = null;
     this.dragOffset = { x: 0, y: 0 };
     this.svgRect = null;
+    this.canvas = null; // stands in for the SVG while a star is dragged on a phone
 
     this.moves = 0;
     this.hintsUsed = 0;
@@ -439,9 +441,10 @@ export class KnotGame {
     const clickY = ((e.clientY - this.svgRect.top) / this.svgRect.height) * 100;
     this.dragOffset = { x: node.x - clickX, y: node.y - clickY };
 
-    this.container
-      .querySelector(`#knot-node-${nodeId}`)
-      ?.classList.add("is-held");
+    const held = this.container.querySelector(`#knot-node-${nodeId}`);
+    held?.classList.add("is-held");
+    held?.classList.remove("is-hinted");
+    if (isTouch) this.startCanvas();
 
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
@@ -479,6 +482,17 @@ export class KnotGame {
   handlePointerMove(e) {
     if (this.draggedNodeId === null || !this.svgRect) return;
     e.preventDefault();
+    // Phones report a finger more often than the screen redraws: keep the latest, move once a frame
+    this.pendingMove = { clientX: e.clientX, clientY: e.clientY };
+    this.moveFrame ??= requestAnimationFrame(() => this.flushMove());
+  }
+
+  flushMove() {
+    if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
+    this.moveFrame = null;
+    const e = this.pendingMove;
+    this.pendingMove = null;
+    if (!e || this.draggedNodeId === null) return;
 
     const rawX =
       ((e.clientX - this.svgRect.left) / this.svgRect.width) * 100 +
@@ -509,12 +523,16 @@ export class KnotGame {
       sound.playKnotHum(currCount);
     this.lastIntersectionCount = currCount;
 
-    this.updateSVGPositions();
+    if (this.canvas?.isConnected) {
+      this.drawCanvas();
+      this.updateReadouts();
+    } else this.updateSVGPositions();
 
     if (currCount === 0 && !this.solved) this.handleWin();
   }
 
   handlePointerUp() {
+    this.flushMove();
     if (this.draggedNodeId === null) return;
     const id = this.draggedNodeId;
     this.draggedNodeId = null;
@@ -531,6 +549,9 @@ export class KnotGame {
 
     this.computeIntersections();
     this.updateSVGPositions();
+    this.stopCanvas();
+    const movesEl = this.container.querySelector("#knot-moves-val");
+    if (movesEl) movesEl.textContent = this.moves;
 
     if (this.intersections.length === 0 && !this.solved) this.handleWin();
   }
@@ -551,7 +572,156 @@ export class KnotGame {
     if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1100);
   }
 
+  // ------------------------------------------------------------------ drag canvas (phones)
+  // Changing one line makes the browser redraw the whole SVG, every frame of a drag. On phones a
+  // canvas with the same look takes over from touch to release, and the SVG is updated once.
+
+  startCanvas() {
+    const canvas = this.container.querySelector("#knot-drag-canvas");
+    const stage = this.container.querySelector("#knot-svg-stage");
+    const ctx = canvas?.getContext("2d");
+    if (!ctx || !stage) return;
+    const size = Math.round(
+      this.svgRect.width * Math.min(3, window.devicePixelRatio || 1),
+    );
+    if (canvas.width !== size) canvas.width = canvas.height = size;
+    this.canvas = canvas;
+    this.coral = getComputedStyle(stage).getPropertyValue("--coral").trim();
+
+    const id = this.draggedNodeId;
+    this.focusIds = new Set([id]);
+    const degree = Array(this.nodes.length).fill(0);
+    this.edges.forEach(([u, v]) => {
+      degree[u]++;
+      degree[v]++;
+      if (u === id) this.focusIds.add(v);
+      if (v === id) this.focusIds.add(u);
+    });
+    this.starShapes = degree.map((d) => {
+      const r = this.starRadius(d);
+      return { r, body: new Path2D(this.starPath(r)) };
+    });
+
+    this.drawCanvas();
+    canvas.style.visibility = "visible";
+    stage.style.visibility = "hidden";
+  }
+
+  stopCanvas() {
+    if (!this.canvas) return;
+    this.canvas.style.visibility = "";
+    const stage = this.container.querySelector("#knot-svg-stage");
+    if (stage) stage.style.visibility = "";
+    this.canvas = null;
+  }
+
+  // Colors and widths mirror the touch styles of .knot-thread, .knot-haze, .knot-intersect-* and
+  // .knot-star-*
+  drawCanvas() {
+    const { canvas, coral, draggedNodeId: heldId } = this;
+    const ctx = canvas.getContext("2d");
+    const k = canvas.width / 100;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+
+    const crossing = new Set();
+    this.intersections.forEach((pt) => {
+      crossing.add(pt.e1Index);
+      crossing.add(pt.e2Index);
+    });
+    const tangled = new Set();
+    const circle = (x, y, r) => {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+    };
+
+    ctx.lineCap = "round";
+    this.edges.forEach(([u, v], idx) => {
+      const crossed = crossing.has(idx);
+      const focus = u === heldId || v === heldId;
+      if (crossed) tangled.add(u).add(v);
+      ctx.globalAlpha = focus ? 1 : 0.2;
+      ctx.lineWidth = focus ? 1.25 : crossed ? 0.8 : 0.7;
+      ctx.strokeStyle = crossed
+        ? "rgba(244, 169, 160, 0.85)"
+        : focus
+          ? "rgba(255, 225, 166, 0.95)"
+          : "rgba(205, 220, 245, 0.7)";
+      ctx.setLineDash(crossed ? [2.2, 1.4] : []);
+      ctx.beginPath();
+      ctx.moveTo(this.nodes[u].x, this.nodes[u].y);
+      ctx.lineTo(this.nodes[v].x, this.nodes[v].y);
+      ctx.stroke();
+    });
+    ctx.lineCap = "butt";
+
+    const haze = this.hazeOpacity();
+    if (haze > 0) {
+      const fog = ctx.createRadialGradient(50, 50, 0, 50, 50, 75);
+      fog.addColorStop(0, "rgba(216, 200, 232, 0.35)");
+      fog.addColorStop(1, "rgba(185, 164, 212, 0.6)");
+      ctx.globalAlpha = haze;
+      ctx.fillStyle = fog;
+      ctx.fillRect(0, 0, 100, 100);
+    }
+
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = ctx.strokeStyle = coral;
+    ctx.lineWidth = 0.5;
+    this.intersections.forEach(({ x, y }) => {
+      ctx.setLineDash([]);
+      circle(x, y, 1.6);
+      ctx.fill();
+      ctx.setLineDash([1.6, 1.6]);
+      circle(x, y, 4);
+      ctx.stroke();
+    });
+
+    this.nodes.forEach((n) => {
+      const { r, body } = this.starShapes[n.id];
+      const lit = this.focusIds.has(n.id);
+      ctx.globalAlpha = lit ? 1 : 0.45;
+      ctx.setLineDash([]);
+      ctx.fillStyle = tangled.has(n.id)
+        ? "rgba(244, 169, 160, 0.22)"
+        : lit && n.id !== heldId
+          ? "rgba(255, 225, 166, 0.3)"
+          : "rgba(255, 244, 224, 0.12)";
+      circle(n.x, n.y, r * 2.3);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(n.x, n.y);
+      if (n.id === heldId) ctx.scale(1.25, 1.25);
+      ctx.fillStyle = "#fff4e0";
+      ctx.fill(body);
+      if (lit) {
+        ctx.lineWidth = 0.35;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "rgba(255, 225, 166, 0.9)";
+        ctx.stroke(body);
+      }
+      ctx.restore();
+
+      ctx.fillStyle = "#ffd978";
+      circle(n.x, n.y, r * 0.38);
+      ctx.fill();
+      if (n.pinned) {
+        ctx.lineWidth = 0.35;
+        ctx.strokeStyle = "rgba(255, 225, 166, 0.75)";
+        ctx.setLineDash([0.9, 0.9]);
+        circle(n.x, n.y, r * 1.7);
+        ctx.stroke();
+      }
+    });
+  }
+
   // ------------------------------------------------------------------ in-place updates
+
+  starRadius(degree) {
+    return 2.6 + Math.min(4, degree) * 0.35;
+  }
 
   starPath(r) {
     // four-point sparkle star
@@ -572,6 +742,12 @@ export class KnotGame {
     const stage = this.container.querySelector("#knot-svg-stage");
     if (!stage) return;
 
+    // Touch only what moved, so a drag redraws one star and its threads
+    const set = (el, name, value) => {
+      const next = String(value);
+      if (el.getAttribute(name) !== next) el.setAttribute(name, next);
+    };
+
     const crossingEdges = new Set();
     this.intersections.forEach((pt) => {
       crossingEdges.add(pt.e1Index);
@@ -583,10 +759,10 @@ export class KnotGame {
       const v = this.nodes[edge[1]];
       const lineEl = stage.querySelector(`#knot-edge-${idx}`);
       if (lineEl) {
-        lineEl.setAttribute("x1", u.x);
-        lineEl.setAttribute("y1", u.y);
-        lineEl.setAttribute("x2", v.x);
-        lineEl.setAttribute("y2", v.y);
+        set(lineEl, "x1", u.x);
+        set(lineEl, "y1", u.y);
+        set(lineEl, "x2", v.x);
+        set(lineEl, "y2", v.y);
         lineEl.classList.toggle("is-tangled", crossingEdges.has(idx));
       }
     });
@@ -594,7 +770,7 @@ export class KnotGame {
     this.nodes.forEach((node) => {
       const gEl = stage.querySelector(`#knot-node-${node.id}`);
       if (gEl) {
-        gEl.setAttribute("transform", `translate(${node.x}, ${node.y})`);
+        set(gEl, "transform", `translate(${node.x}, ${node.y})`);
         const tangled = this.edges.some(
           (e, idx) =>
             crossingEdges.has(idx) && (e[0] === node.id || e[1] === node.id),
@@ -607,7 +783,17 @@ export class KnotGame {
     if (pipsGroup) pipsGroup.innerHTML = this.intersectionsHtml();
 
     const haze = stage.querySelector("#knot-haze");
-    if (haze) haze.setAttribute("opacity", this.hazeOpacity().toFixed(3));
+    if (haze) set(haze, "opacity", this.hazeOpacity().toFixed(3));
+
+    this.updateReadouts();
+  }
+
+  // The readouts only change with the number of crossings
+  updateReadouts() {
+    const stage = this.container.querySelector("#knot-svg-stage");
+    if (!stage) return;
+    if (stage.dataset.count === String(this.intersections.length)) return;
+    stage.dataset.count = this.intersections.length;
 
     const countEl = this.container.querySelector("#knot-count-val");
     if (countEl) {
@@ -630,7 +816,7 @@ export class KnotGame {
               (1 -
                 Math.min(1, this.intersections.length / this.initialCrossings)),
           );
-      clarity.style.width = `${pct}%`;
+      clarity.style.transform = `scaleX(${pct / 100})`;
     }
   }
 
@@ -706,6 +892,11 @@ export class KnotGame {
   }
 
   destroy() {
+    if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
+    this.moveFrame = null;
+    this.pendingMove = null;
+    this.draggedNodeId = null;
+    this.canvas = null;
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("pointercancel", this.onPointerUp);
@@ -793,7 +984,7 @@ export class KnotGame {
 
     const nodesHtml = this.nodes
       .map((n) => {
-        const r = 2.6 + Math.min(4, degree(n.id)) * 0.35;
+        const r = this.starRadius(degree(n.id));
         const tangled = this.edges.some(
           (e, idx) =>
             crossingEdges.has(idx) && (e[0] === n.id || e[1] === n.id),
@@ -835,18 +1026,19 @@ export class KnotGame {
 
           <div class="hud-card" style="text-align: right;">
             <span class="hud-label">stars moved</span>
-            <div class="hud-value">${this.moves} <span style="font-size:12px;opacity:0.7;">moves</span></div>
+            <div class="hud-value"><span id="knot-moves-val">${this.moves}</span> <span style="font-size:12px;opacity:0.7;">moves</span></div>
           </div>
         </div>
 
         <div class="knot-clarity" title="How clear the sky has become">
           <span class="knot-clarity-label">haze</span>
-          <div class="knot-clarity-track"><div id="knot-clarity-fill" class="knot-clarity-fill" style="width:${clarityPct}%"></div></div>
+          <div class="knot-clarity-track"><div id="knot-clarity-fill" class="knot-clarity-fill" style="transform:scaleX(${clarityPct / 100})"></div></div>
           <span class="knot-clarity-label">clear</span>
         </div>
 
         <div class="knot-stage-wrapper">
           <div class="knot-canvas-container ${this.solved ? "is-clear" : ""}">
+            <svg class="knot-svg knot-sky" viewBox="0 0 100 100" aria-hidden="true">${skyHtml}</svg>
             <svg id="knot-svg-stage" class="knot-svg" viewBox="0 0 100 100">
               <defs>
                 <radialGradient id="knot-haze-grad" cx="50%" cy="50%" r="75%">
@@ -858,8 +1050,6 @@ export class KnotGame {
                   <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
                 </filter>
               </defs>
-
-              <g class="knot-sky">${skyHtml}</g>
 
               ${
                 this.solved
@@ -878,6 +1068,7 @@ export class KnotGame {
 
               <g class="knot-nodes-group" filter="url(#knot-glow)">${nodesHtml}</g>
             </svg>
+            <canvas id="knot-drag-canvas" class="knot-drag-canvas" aria-hidden="true"></canvas>
             ${
               this.solved
                 ? `

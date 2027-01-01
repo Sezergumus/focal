@@ -10,6 +10,8 @@
 import { createRNG } from './rng.js';
 import { sound } from './audio.js';
 import { ico } from './icons.js';
+import { patchPanel } from './patch.js';
+import { isTouch } from './touch.js';
 
 const GRID_SIZE = 6;
 const FLEET_DEF = [
@@ -1170,7 +1172,7 @@ export class SonarGame {
       }
     }
 
-    this.container.innerHTML = `
+    const fresh = patchPanel(this, `
       <div class="game-panel sonar-panel ${this.solved ? 'is-solved' : ''} ${this.pingArmed ? 'ping-armed' : ''}">
         <!-- Fleet Status HUD Bar -->
         <div class="denge-regions-bar sonar-fleet-hud">
@@ -1307,7 +1309,7 @@ export class SonarGame {
               <span>${this.pingArmed ? 'tap a square' : `ping (${this.activePingsRemaining})`}</span>
             </button>
 
-            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="sonar-hint-btn" style="--cooldown-dur: ${remSec > 0 ? remSec : 2.5}s">
+            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="sonar-hint-btn" style="--cooldown-dur: 2.5s">
               <span class="btn-cooldown-wipe"></span>
               <span class="btn-text">hint</span>
             </button>
@@ -1316,39 +1318,9 @@ export class SonarGame {
           </div>
         </div>
       </div>
-    `;
+    `);
 
-    // Event Bindings
-    this.container.querySelectorAll('.sonar-counter-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.handleCounterClick(btn.dataset.type, Number(btn.dataset.idx));
-      });
-    });
-
-    this.container.querySelectorAll('.sonar-cell').forEach(cell => {
-      const r = Number(cell.dataset.r);
-      const c = Number(cell.dataset.c);
-      cell.addEventListener('click', (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, false);
-      });
-      cell.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        this.handleCellClick(r, c, true);
-      });
-    });
-
-    this.container.querySelectorAll('.sonar-mode-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.inputMode = btn.dataset.mode;
-        sound.playClick(460, 0.03);
-        this.render();
-      });
-    });
-
-    this.container.querySelector('#sonar-active-ping-btn')?.addEventListener('click', () => this.togglePing());
-    this.container.querySelector('#sonar-hint-btn')?.addEventListener('click', () => this.giveHint());
-    this.container.querySelector('#sonar-reset-btn')?.addEventListener('click', () => this.resetBoard());
+    if (fresh) this.bindPanel(fresh);
 
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (isCooldown) {
@@ -1357,6 +1329,33 @@ export class SonarGame {
         if (btn) btn.classList.remove('cooldown-active');
       }, remSec * 1000);
     }
+  }
+
+  // Delegated once per panel: cells and buttons are updated in place between renders
+  bindPanel(panel) {
+    panel.addEventListener('click', (e) => {
+      const cell = e.target.closest('.sonar-cell');
+      if (cell) return this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), false);
+
+      const btn = e.target.closest('button');
+      if (!btn || btn.disabled) return;
+      if (btn.classList.contains('sonar-counter-btn')) {
+        this.handleCounterClick(btn.dataset.type, Number(btn.dataset.idx));
+      } else if (btn.classList.contains('sonar-mode-btn')) {
+        this.inputMode = btn.dataset.mode;
+        sound.playClick(460, 0.03);
+        this.render();
+      } else if (btn.id === 'sonar-active-ping-btn') this.togglePing();
+      else if (btn.id === 'sonar-hint-btn') this.giveHint();
+      else if (btn.id === 'sonar-reset-btn') this.resetBoard();
+    });
+
+    panel.addEventListener('contextmenu', (e) => {
+      const cell = e.target.closest('.sonar-cell');
+      if (!cell) return;
+      e.preventDefault();
+      this.handleCellClick(Number(cell.dataset.r), Number(cell.dataset.c), true);
+    });
   }
 
   pipsHtml(st) {
@@ -1576,12 +1575,17 @@ export class SonarGame {
   startOscilloscopeLoop() {
     if (this.animFrame) cancelAnimationFrame(this.animFrame);
 
+    // Phones redraw the trace at about 30fps: the slow swell looks the same and costs half
+    const minGap = isTouch ? 30 : 0;
+    let last = 0;
     const draw = (now) => {
+      this.animFrame = requestAnimationFrame(draw);
+      if (now - last < minGap) return;
+      last = now;
       const canvas = this.container.querySelector('#sonar-osc-canvas');
       if (canvas) {
         this.drawOscilloscope(canvas, now);
       }
-      this.animFrame = requestAnimationFrame(draw);
     };
 
     this.animFrame = requestAnimationFrame(draw);
@@ -1633,12 +1637,9 @@ export class SonarGame {
     const strokeCol = this.solved ? '#ffe1a6' : (hasBoatPulse ? '#ffd978' : '#9bd1e5');
 
     ctx.strokeStyle = strokeCol;
-    ctx.lineWidth = 2.2;
-    ctx.shadowColor = strokeCol;
-    ctx.shadowBlur = 8;
     ctx.beginPath();
 
-    for (let px = 0; px < w; px++) {
+    for (let px = 0; px <= w; px += 2) {
       let y = midY
         + Math.sin(px * 0.055 + now * 0.0038) * swellAmp
         + Math.sin(px * 0.11 - now * 0.0022) * (swellAmp * 0.45);
@@ -1659,8 +1660,13 @@ export class SonarGame {
       else ctx.lineTo(px, y);
     }
 
+    // Soft glow from a wide faint stroke; canvas shadowBlur is far too slow on phones
+    ctx.globalAlpha = 0.18;
+    ctx.lineWidth = 7;
     ctx.stroke();
-    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
   }
 
   destroy() {

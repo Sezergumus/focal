@@ -12,6 +12,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { isTouch, reducedMotion } from "./touch.js";
 
 const GRID_SIZE = 6;
 const CELL_PCT = 100 / GRID_SIZE;
@@ -1181,7 +1182,7 @@ export class PrismGame {
         const isTurned =
           rotatedMirror && rotatedMirror.r === pt.r && rotatedMirror.c === pt.c;
         html += `
-          <g class="px-beam-node ${isTurned ? "is-turned-flare" : ""}" transform="translate(${pt.x}, ${pt.y})">
+          <g data-i="${i}" class="px-beam-node ${isTurned ? "is-turned-flare" : ""}" transform="translate(${pt.x}, ${pt.y})">
             ${isTurned ? `<circle cx="0" cy="0" r="8" class="px-turn-flare-ring" />` : ""}
             <circle cx="0" cy="0" r="2.8" class="px-vertex-halo" />
             <path d="M 0 -4.8 L 1.1 -1.1 L 4.8 0 L 1.1 1.1 L 0 4.8 L -1.1 1.1 L -4.8 0 L -1.1 -1.1 Z" class="px-vertex-star" />
@@ -1189,13 +1190,13 @@ export class PrismGame {
         `;
       } else if (pt.kind === "crystal") {
         html += `
-          <g class="px-beam-node is-crystal-hit" transform="translate(${pt.x}, ${pt.y})">
+          <g data-i="${i}" class="px-beam-node is-crystal-hit" transform="translate(${pt.x}, ${pt.y})">
             <circle cx="0" cy="0" r="6.5" class="px-crystal-hit-ring" />
             <circle cx="0" cy="0" r="2.2" fill="#ffffff" />
           </g>
         `;
       } else if (pt.kind === "pillar" || pt.kind === "wall") {
-        html += `<circle cx="${pt.x}" cy="${pt.y}" r="1.8" class="px-beam-stop-dot" />`;
+        html += `<circle data-i="${i}" cx="${pt.x}" cy="${pt.y}" r="1.8" class="px-beam-stop-dot" />`;
       }
     }
     return html;
@@ -1218,6 +1219,7 @@ export class PrismGame {
             <div class="px-motes" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
+            <i class="px-glide" aria-hidden="true"></i><i class="px-glide" aria-hidden="true"></i>
             <svg class="prism-laser-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
               <defs>
                 <filter id="px-beam-glow" x="-25%" y="-25%" width="150%" height="150%">
@@ -1328,15 +1330,58 @@ export class PrismGame {
     return ptsArray[ptsArray.length - 1];
   }
 
-  // Animate the sunbeam when a mirror turns and deflects the ray
-  animateBeamChange(root, rotatedMirror) {
-    if (!rotatedMirror || typeof requestAnimationFrame !== "function") return;
+  setCrystal(el, item) {
+    el.classList.toggle("px-awake", !!item.active);
+    el.querySelector(".px-cell-inner").innerHTML = PrismGame.crystalSvg(
+      item.active,
+      item.isTerminal,
+    );
+    el.title = item.active
+      ? "Awakened crystal"
+      : item.isTerminal
+        ? "Crown sunstone crystal"
+        : "Dormant quartz crystal";
+  }
+
+  // Phones: two sparks glide along the resting beam. They only move, so unlike the dashed
+  // flow line they never repaint the board.
+  startGlide(root) {
+    if (!isTouch || reducedMotion()) return;
+    const total = PrismGame.pathLength(this.laserPath);
+    const size = root.querySelector(".prism-laser-svg")?.clientWidth;
+    if (!total || !size) return;
+    let run = 0;
+    const frames = this.laserPath.map((p, i, all) => {
+      if (i) run += Math.hypot(p.x - all[i - 1].x, p.y - all[i - 1].y);
+      return {
+        transform: `translate(${(p.x / 100) * size}px, ${(p.y / 100) * size}px)`,
+        opacity: 1,
+        offset: Math.min(1, run / total),
+      };
+    });
+    const duration = Math.max(1400, total * 16);
+    root.querySelectorAll(".px-glide").forEach((el, i) => {
+      el.animate(frames, { duration, iterations: Infinity, delay: (-duration * i) / 2 });
+    });
+  }
+
+  stopGlide(root) {
+    root.querySelectorAll(".px-glide").forEach((el) => {
+      el.getAnimations().forEach((a) => a.cancel());
+    });
+  }
+
+  // Animate the sunbeam when a mirror turns and deflects the ray. Everything downstream of the
+  // mirror (glints, flow, crystals) waits for the light to arrive. Returns false if nothing moves.
+  animateBeamChange(root, rotatedMirror, sleeping) {
+    if (reducedMotion()) return false;
 
     const outerEl = root.querySelector("#px-beam-outer");
     const coreEl = root.querySelector("#px-beam-core");
     const sweepEl = root.querySelector("#px-beam-sweep");
     const photonEl = root.querySelector("#px-travel-photon");
-    if (!outerEl || !coreEl) return;
+    const flowEl = root.querySelector("#px-beam-flow");
+    if (!outerEl || !coreEl) return false;
 
     // Show the fading ghost of the old path while the new path sweeps in
     if (sweepEl && this.prevLaserPath && this.prevLaserPath.length > 1) {
@@ -1350,7 +1395,7 @@ export class PrismGame {
     // Find where the rotated mirror sits along the new path so upstream light stays steady
     // while the deflected downstream ray draws outward from the mirror
     const totalLen = PrismGame.pathLength(this.laserPath);
-    if (totalLen <= 0) return;
+    if (totalLen <= 0) return false;
 
     let pivotIdx = this.laserPath.findIndex(
       (p) => p.r === rotatedMirror.r && p.c === rotatedMirror.c,
@@ -1361,19 +1406,42 @@ export class PrismGame {
     );
     const downstreamLen = Math.max(0, totalLen - upstreamLen);
 
-    if (downstreamLen <= 0.5) return;
+    if (downstreamLen <= 0.5) return false;
 
-    if (this.beamAnimFrame) cancelAnimationFrame(this.beamAnimFrame);
-    const startTime =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
-    const duration = 270; // ms synced with mirror 90-degree turn
+    // Distance along the beam at which each path point is reached
+    const reach = [0];
+    for (let i = 1; i < this.laserPath.length; i++) {
+      const a = this.laserPath[i - 1];
+      const b = this.laserPath[i];
+      reach.push(reach[i - 1] + Math.hypot(b.x - a.x, b.y - a.y));
+    }
+    let waiting = [];
+    root.querySelectorAll("#px-beam-nodes > [data-i]").forEach((el) => {
+      const at = reach[Number(el.dataset.i)];
+      if (at <= upstreamLen + 0.01) return;
+      el.style.opacity = "0";
+      waiting.push({ at, show: () => (el.style.opacity = "") });
+    });
+    sleeping.forEach(({ el, item, r, c }) => {
+      const i = this.laserPath.findIndex((p) => p.r === r && p.c === c);
+      waiting.push({ at: reach[i] ?? totalLen, show: () => this.setCrystal(el, item) });
+    });
+    if (flowEl) flowEl.style.opacity = "0";
+
+    let startTime = null;
+    const duration = Math.min(680, 260 + downstreamLen * 3.2);
 
     const step = (now) => {
-      const elapsed = now - startTime;
-      const t = Math.min(1, Math.max(0, elapsed / duration));
-      // Ease out cubic
-      const eased = 1 - Math.pow(1 - t, 3);
+      // Count from the first painted frame so a busy phone does not skip the start
+      startTime ??= now;
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 1.7);
       const visibleLen = upstreamLen + downstreamLen * eased;
+      waiting = waiting.filter((w) => {
+        if (w.at > visibleLen + 0.01) return true;
+        w.show();
+        return false;
+      });
 
       outerEl.style.strokeDasharray = `${visibleLen.toFixed(2)} ${(totalLen + 20).toFixed(2)}`;
       coreEl.style.strokeDasharray = `${visibleLen.toFixed(2)} ${(totalLen + 20).toFixed(2)}`;
@@ -1394,11 +1462,18 @@ export class PrismGame {
       } else {
         outerEl.style.strokeDasharray = "";
         coreEl.style.strokeDasharray = "";
+        if (flowEl) flowEl.style.opacity = "";
         this.beamAnimFrame = null;
+        this.startGlide(root);
       }
     };
 
+    // Hide the new stretch right away, before the first animation frame
+    const hidden = `${upstreamLen.toFixed(2)} ${(totalLen + 20).toFixed(2)}`;
+    outerEl.style.strokeDasharray = hidden;
+    coreEl.style.strokeDasharray = hidden;
     this.beamAnimFrame = requestAnimationFrame(step);
+    return true;
   }
 
   // In-place refresh: keeps mirror rotation transitions and beam animations smooth
@@ -1407,6 +1482,15 @@ export class PrismGame {
     if (!root) return;
 
     root.classList.toggle("is-solved", this.solved);
+
+    if (this.beamAnimFrame) cancelAnimationFrame(this.beamAnimFrame);
+    this.beamAnimFrame = null;
+    this.stopGlide(root);
+    ["px-beam-outer", "px-beam-core", "px-beam-flow"].forEach((id) => {
+      root.querySelector(`#${id}`)?.removeAttribute("style");
+    });
+    root.querySelector("#px-travel-photon")?.setAttribute("opacity", "0");
+    const sleeping = []; // crystals the new beam still has to reach
 
     for (let r = 0; r < GRID_SIZE; r++) {
       for (let c = 0; c < GRID_SIZE; c++) {
@@ -1425,16 +1509,8 @@ export class PrismGame {
         } else if (item.type === "sensor") {
           const was = el.classList.contains("px-awake");
           if (was !== !!item.active) {
-            el.classList.toggle("px-awake", !!item.active);
-            el.querySelector(".px-cell-inner").innerHTML = PrismGame.crystalSvg(
-              item.active,
-              item.isTerminal,
-            );
-            el.title = item.active
-              ? "Awakened crystal"
-              : item.isTerminal
-                ? "Crown sunstone crystal"
-                : "Dormant quartz crystal";
+            if (item.active && rotatedMirror) sleeping.push({ el, item, r, c });
+            else this.setCrystal(el, item);
           }
         }
       }
@@ -1450,8 +1526,9 @@ export class PrismGame {
       nodesEl.innerHTML = this.buildBeamNodesSvg(rotatedMirror);
     }
 
-    if (rotatedMirror) {
-      this.animateBeamChange(root, rotatedMirror);
+    if (!rotatedMirror || !this.animateBeamChange(root, rotatedMirror, sleeping)) {
+      sleeping.forEach(({ el, item }) => this.setCrystal(el, item));
+      this.startGlide(root);
     }
 
     const hud = root.querySelector("#px-hud");

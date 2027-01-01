@@ -12,6 +12,8 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { patchPanel } from "./patch.js";
+import { haptic, reducedMotion } from "./touch.js";
 
 const PALETTE = [
   { name: "Dusk Violet", short: "Violet", color: "#a78bfa", core: "#ede9fe" },
@@ -25,6 +27,7 @@ const PALETTE = [
 
 const BASE_FREQ = 261.63; // C4
 const VIAL_COUNT = 7;
+const DRAG_SLOP = 7; // px before a press on a vial becomes a drag instead of a tap
 const SEMITONE_SPAN = 14;
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -52,8 +55,8 @@ export class SpectrumGame {
     this.seed = "";
     this.tubes = []; // array of 7 vial objects currently in slots 0..6
     this.initialTubes = []; // initial scrambled snapshot for reset
-    this.selectedTubeIdx = null;
-    this.lastSwappedPair = null; // [idxA, idxB]
+    this.drag = null; // vial being carried: { id, from, to, el, x, y, slots, active }
+    this.glowTimer = null;
     this.isPlayingSequence = false;
     this.activePlayingIdx = null;
 
@@ -78,8 +81,6 @@ export class SpectrumGame {
     this.checksUsed = 0;
     this.solved = false;
     this.startTime = Date.now();
-    this.selectedTubeIdx = null;
-    this.lastSwappedPair = null;
     this.isPlayingSequence = false;
     this.activePlayingIdx = null;
     this.history = [];
@@ -106,8 +107,6 @@ export class SpectrumGame {
     if (this.solved || this.history.length === 0) return;
     sound.playClick(380);
     this.tubes = this.history.pop();
-    this.selectedTubeIdx = null;
-    this.lastSwappedPair = null;
     this.hintMessage = null;
     this.hintHighlights = [];
     this.render();
@@ -166,44 +165,148 @@ export class SpectrumGame {
     this.initialTubes = this.tubes.map((t) => ({ ...t }));
   }
 
-  handleTubeClick(index) {
-    if (this.solved) return;
-    const clickedTube = this.tubes[index];
-
+  // Tap: only listen. Swapping is a drag, so comparing vials never moves them.
+  listenTo(index) {
+    this.stopSequence();
+    const tube = this.tubes[index];
+    sound.playSpectrumTone(tube.audioFreq, 0.35);
     this.activePlayingIdx = index;
-    sound.playSpectrumTone(clickedTube.audioFreq, 0.35);
-
-    if (this.selectedTubeIdx === null) {
-      this.selectedTubeIdx = index;
-      this.hintMessage = null;
-      this.hintHighlights = [];
-      this.render();
-    } else if (this.selectedTubeIdx === index) {
-      this.selectedTubeIdx = null;
-      this.render();
-    } else {
-      const fromIdx = this.selectedTubeIdx;
-      this.selectedTubeIdx = null;
-      this.swapTubes(fromIdx, index);
-    }
+    clearTimeout(this.glowTimer);
+    this.glowTimer = setTimeout(() => {
+      this.activePlayingIdx = null;
+      if (!this.drag) this.render();
+    }, 650);
+    this.render();
   }
 
-  swapTubes(fromIdx, toIdx, isHint = false) {
+  stopSequence() {
+    if (this.sequenceTimer) clearTimeout(this.sequenceTimer);
+    this.sequenceTimer = null;
+    this.isPlayingSequence = false;
+    this.activePlayingIdx = null;
+  }
+
+  swapTubes(fromIdx, toIdx) {
     this.pushHistory();
     sound.playGlassClink();
-    if (!isHint) {
-      this.moves++;
-      this.hintMessage = null;
-      this.hintHighlights = [];
-    }
+    this.moves++;
+    this.hintMessage = null;
+    this.hintHighlights = [];
 
     const temp = this.tubes[fromIdx];
     this.tubes[fromIdx] = this.tubes[toIdx];
     this.tubes[toIdx] = temp;
-    this.lastSwappedPair = [fromIdx, toIdx];
 
     this.render();
     this.checkWinCondition();
+  }
+
+  bindDrag(rack) {
+    const vials = () => [...rack.querySelectorAll(".spectrum-tube")];
+
+    rack.addEventListener("pointerdown", (e) => {
+      const el = e.target.closest(".spectrum-tube");
+      if (!el || this.solved || this.drag || e.button !== 0) return;
+      this.drag = {
+        id: e.pointerId,
+        from: Number(el.dataset.index),
+        to: null,
+        el,
+        x: e.clientX,
+        y: e.clientY,
+        slots: null,
+        active: false,
+      };
+    });
+
+    const move = (e) => {
+      const d = this.drag;
+      if (!d || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+
+      if (!d.active) {
+        if (Math.hypot(dx, dy) < DRAG_SLOP) return;
+        d.active = true;
+        d.slots = vials().map((v) => {
+          const b = v.getBoundingClientRect();
+          return b.left + b.width / 2;
+        });
+        clearTimeout(this.glowTimer);
+        if (this.activePlayingIdx !== null) {
+          this.stopSequence();
+          this.render();
+        }
+        rack.setPointerCapture(d.id);
+        d.el.classList.add("is-dragging");
+        sound.playSpectrumTone(this.tubes[d.from].audioFreq, 0.35);
+        haptic();
+      }
+
+      d.offset = [dx, Math.max(-28, Math.min(28, dy)) - 10];
+      d.frame ??= requestAnimationFrame(() => {
+        d.frame = null;
+        if (this.drag === d) {
+          d.el.style.transform = `translate(${d.offset[0]}px, ${d.offset[1]}px) scale(1.06)`;
+        }
+      });
+
+      // The slot whose center is closest to the carried vial
+      const center = d.slots[d.from] + dx;
+      let to = 0;
+      d.slots.forEach((s, i) => {
+        if (Math.abs(s - center) < Math.abs(d.slots[to] - center)) to = i;
+      });
+      if (to !== d.to) {
+        d.to = to;
+        vials().forEach((v, i) => v.classList.toggle("is-drop-target", i === to && i !== d.from));
+        if (to !== d.from) haptic(5);
+      }
+    };
+
+    const end = (e) => {
+      const d = this.drag;
+      if (!d || e.pointerId !== d.id) return;
+      this.drag = null;
+      if (!d.active) {
+        if (e.type === "pointerup") this.listenTo(d.from);
+        return;
+      }
+
+      d.el.classList.remove("is-dragging");
+      d.el.style.transform = "";
+      const swapped = e.type === "pointerup" && d.to !== d.from;
+      if (!swapped) {
+        this.render(); // glides home through the CSS transition
+        return;
+      }
+
+      haptic(12);
+      this.swapTubes(d.from, d.to);
+      if (reducedMotion()) return;
+
+      // Both vials now live in each other's slot: start them where the eye last saw them
+      const els = vials();
+      const gap = d.slots[d.to] - d.slots[d.from];
+      const glide = (el, x, y, scale) =>
+        el.animate(
+          [
+            { transform: `translate(${x}px, ${y}px) scale(${scale})`, zIndex: 5 },
+            { transform: "none", zIndex: 5 },
+          ],
+          { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      glide(els[d.to], d.offset[0] - gap, d.offset[1], 1.06);
+      glide(els[d.from], gap, 0, 1);
+    };
+
+    rack.addEventListener("pointermove", move);
+    rack.addEventListener("pointerup", end);
+    rack.addEventListener("pointercancel", end);
+    // Released outside the rack before the drag began (no capture yet)
+    rack.addEventListener("pointerleave", (e) => {
+      if (this.drag && !this.drag.active && this.drag.id === e.pointerId) this.drag = null;
+    });
   }
 
   checkWinCondition() {
@@ -224,7 +327,7 @@ export class SpectrumGame {
   }
 
   playFullSequence() {
-    if (this.isPlayingSequence) return;
+    if (this.isPlayingSequence || this.drag) return;
     this.isPlayingSequence = true;
     let step = 0;
 
@@ -236,6 +339,7 @@ export class SpectrumGame {
         return;
       }
 
+      clearTimeout(this.glowTimer);
       this.activePlayingIdx = step;
       const tube = this.tubes[step];
       sound.playSpectrumTone(tube.audioFreq, 0.28);
@@ -267,7 +371,6 @@ export class SpectrumGame {
     const rightPos = this.tubes.findIndex((t) => t.id === targetIdx);
     const rightTube = this.tubes[rightPos];
     const sittingTube = this.tubes[targetIdx];
-    this.selectedTubeIdx = null;
     this.hintHighlights = [targetIdx, rightPos];
     this.hintMessage = `Slot 0${targetIdx + 1} is waiting for the ${rightTube.short} vial.`;
 
@@ -303,14 +406,15 @@ export class SpectrumGame {
     sound.playClick(320);
     this.history = [];
     this.tubes = this.initialTubes.map((t) => ({ ...t }));
-    this.selectedTubeIdx = null;
-    this.lastSwappedPair = null;
     this.hintMessage = null;
     this.hintHighlights = [];
     this.render();
   }
 
   destroy() {
+    clearTimeout(this.glowTimer);
+    this.drag = null;
+    this.activePlayingIdx = null;
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (this.sequenceTimer) clearTimeout(this.sequenceTimer);
     if (this.pairTimer) clearTimeout(this.pairTimer);
@@ -369,8 +473,7 @@ export class SpectrumGame {
     for (let i = 0; i < n; i++) {
       const t = this.tubes[i];
       const x = xs[i];
-      const isActive =
-        this.activePlayingIdx === i || this.selectedTubeIdx === i;
+      const isActive = this.activePlayingIdx === i;
       nodesHtml += `
         <line x1="${x}" y1="10" x2="${x}" y2="58" class="sp-string-line ${this.solved ? "is-aligned" : ""}" />
         ${isActive ? `<circle cx="${x}" cy="33" r="9.5" fill="none" stroke="${t.color}" class="sp-node-ripple" />` : ""}
@@ -381,9 +484,7 @@ export class SpectrumGame {
 
     const caption = this.solved
       ? "All seven vials chime from lowest to highest: the starlight is in tune"
-      : this.selectedTubeIdx !== null
-        ? `The <strong>${this.tubes[this.selectedTubeIdx].short}</strong> vial is chosen: tap another to trade places`
-        : "Colors are decoys. Order the vials by ear, lowest voice first";
+      : "Colors are decoys. Order the vials by ear, lowest voice first";
 
     return `
       <div class="sp-chamber ${this.solved ? "is-still" : ""}">
@@ -410,7 +511,7 @@ export class SpectrumGame {
   }
 
   // Handcrafted SVG Alchemical Glass Vial of Starlight
-  renderVialSvg(tube, idx, isSelected, isPlaying, isCorrect) {
+  renderVialSvg(tube, idx, isPlaying, isCorrect) {
     // Every vial is filled to the same level so liquid height gives nothing away
     const fillTopY = 38;
     const fillHeight = 132 - fillTopY;
@@ -440,10 +541,14 @@ export class SpectrumGame {
             <stop offset="35%" stop-color="${tube.color}" stop-opacity="0.88" />
             <stop offset="100%" stop-color="${tube.color}" stop-opacity="0.55" />
           </linearGradient>
+          <radialGradient id="sp-aura-${idx}">
+            <stop offset="35%" stop-color="${tube.color}" />
+            <stop offset="100%" stop-color="${tube.color}" stop-opacity="0" />
+          </radialGradient>
         </defs>
 
         <!-- Ambient Vial Aura -->
-        <ellipse cx="34" cy="86" rx="24" ry="52" fill="${tube.color}" class="sp-vial-aura ${isPlaying || isSelected ? "is-bright" : ""}" />
+        <ellipse cx="34" cy="86" rx="36" ry="66" fill="url(#sp-aura-${idx})" class="sp-vial-aura ${isPlaying ? "is-bright" : ""}" />
 
         <!-- Top Brass Stopper / Crown Seal -->
         ${capSvg}
@@ -484,6 +589,25 @@ export class SpectrumGame {
     `;
   }
 
+  // Delegated once per panel: vials and buttons are updated in place between renders
+  bindPanel(panel) {
+    this.bindDrag(panel.querySelector("#spectrum-rack"));
+    panel.addEventListener("click", (e) => {
+      if (e.target.closest("#sp-hint-banner")) {
+        this.hintMessage = null;
+        this.hintHighlights = [];
+        return this.render();
+      }
+      const btn = e.target.closest("button");
+      if (!btn || btn.disabled) return;
+      if (btn.id === "spectrum-play-seq-btn") this.playFullSequence();
+      else if (btn.id === "spectrum-undo-btn") this.undo();
+      else if (btn.id === "spectrum-hint-btn") this.giveHint();
+      else if (btn.id === "spectrum-check-btn") this.checkOrder();
+      else if (btn.id === "spectrum-reset-btn") this.resetPuzzle();
+    });
+  }
+
   render() {
     const isCooldown =
       this.hintCooldownUntil && Date.now() < this.hintCooldownUntil;
@@ -493,24 +617,21 @@ export class SpectrumGame {
 
     const tubesHtml = this.tubes
       .map((tube, idx) => {
-        const isSelected = this.selectedTubeIdx === idx;
         const isPlaying = this.activePlayingIdx === idx;
         const isCorrect = this.solved;
-        const isSwapped =
-          this.lastSwappedPair && this.lastSwappedPair.includes(idx);
         const isHinted =
           this.hintHighlights && this.hintHighlights.includes(idx);
 
         return `
-        <div class="spectrum-tube ${isSelected ? "is-selected" : ""} ${isPlaying ? "is-playing" : ""} ${isCorrect ? "is-aligned" : ""} ${isSwapped ? "just-swapped" : ""} ${isHinted ? "cell-hint-glow" : ""} ${this.solved ? "is-solved-tube" : ""}"
+        <div class="spectrum-tube ${isPlaying ? "is-playing" : ""} ${isCorrect ? "is-aligned" : ""} ${isHinted ? "cell-hint-glow" : ""} ${this.solved ? "is-solved-tube" : ""}"
              data-index="${idx}"
              style="--tube-color: ${tube.color};"
-             title="Tap to hear · tap another vial to swap">
+             title="Tap to hear, drag onto another vial to swap">
           <div class="tube-top-cap">
             <span class="tube-slot-num">0${idx + 1}</span>
           </div>
 
-          ${this.renderVialSvg(tube, idx, isSelected, isPlaying, isCorrect)}
+          ${this.renderVialSvg(tube, idx, isPlaying, isCorrect)}
 
           <div class="tube-bottom-info">
             <strong class="tube-note">${this.solved ? tube.note : "?"}</strong>
@@ -521,9 +642,7 @@ export class SpectrumGame {
       })
       .join("");
 
-    this.lastSwappedPair = null;
-
-    this.container.innerHTML = `
+    const fresh = patchPanel(this, `
       <div class="game-panel spectrum-panel ${this.solved ? "is-solved" : ""}">
         <!-- Top Starlight Spectroscope & Melody Wave Chamber -->
         ${this.renderSpectroscopeChamber()}
@@ -556,7 +675,7 @@ export class SpectrumGame {
         <!-- Bottom Controls -->
         <div class="game-footer-bar">
           <div class="quick-tip">
-            tap a vial to hear it, tap two to trade places. Lowest voice on the left, highest on the right.
+            tap a vial to hear it, drag it onto another to trade places. Lowest voice on the left, highest on the right.
           </div>
           <div class="action-btns action-btns-split action-btns-2x2">
             <button id="spectrum-undo-btn" class="btn-secondary" ${this.history.length === 0 || this.solved ? "disabled" : ""}>${ico("undo")}<span>undo</span></button>
@@ -568,43 +687,16 @@ export class SpectrumGame {
               check order (${this.checksUsed})
             </button>
             <button id="spectrum-hint-btn" class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}"
-                    style="--cooldown-dur: ${remSec}s" ${isCooldown ? "disabled" : ""}>
+                    style="--cooldown-dur: 3s" ${isCooldown ? "disabled" : ""}>
               <span class="btn-text">hint (${this.hintsUsed})</span>
               <span class="btn-cooldown-wipe"></span>
             </button>
           </div>
         </div>
       </div>
-    `;
+    `);
 
-    // Attach click listeners to vials
-    this.container.querySelectorAll(".spectrum-tube").forEach((el) => {
-      const idx = parseInt(el.dataset.index, 10);
-      el.addEventListener("click", () => this.handleTubeClick(idx));
-    });
-
-    this.container
-      .querySelector("#spectrum-play-seq-btn")
-      ?.addEventListener("click", () => this.playFullSequence());
-    this.container
-      .querySelector("#spectrum-undo-btn")
-      ?.addEventListener("click", () => this.undo());
-    this.container
-      .querySelector("#spectrum-hint-btn")
-      ?.addEventListener("click", () => this.giveHint());
-    this.container
-      .querySelector("#spectrum-check-btn")
-      ?.addEventListener("click", () => this.checkOrder());
-    this.container
-      .querySelector("#spectrum-reset-btn")
-      ?.addEventListener("click", () => this.resetPuzzle());
-    this.container
-      .querySelector("#sp-hint-banner")
-      ?.addEventListener("click", () => {
-        this.hintMessage = null;
-        this.hintHighlights = [];
-        this.render();
-      });
+    if (fresh) this.bindPanel(fresh);
 
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (isCooldown) {
