@@ -10,6 +10,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { controls, dots, hintControl, resetControl, statusLine, syncControls, tip, undoControl } from "./ui.js";
 
 const GRID_SIZE = 4;
 
@@ -66,6 +67,7 @@ export class CircuitGame {
     this.solved = false;
     this.startTime = Date.now();
     this.hintHighlightTile = null;
+    this.history = []; // pipe angles for undo
     this.hintCooldownUntil = 0;
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     this.hintCooldownTimer = null;
@@ -328,6 +330,7 @@ export class CircuitGame {
     }
 
     sound.playRelayClick();
+    this.pushHistory();
     this.moves++;
 
     tile.rotDeg += 90;
@@ -348,7 +351,7 @@ export class CircuitGame {
     // update() is called by the caller afterwards; make sure the UI reflects the win either way
     setTimeout(() => this.update(), 0);
 
-    if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1000);
+    if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1600);
   }
 
   giveHint() {
@@ -377,6 +380,7 @@ export class CircuitGame {
         steps++;
       }
 
+      this.pushHistory();
       wrongTile.rotDeg += steps * 90;
       wrongTile.currentMask = wrongTile.baseMask;
       this.hintHighlightTile = { r: wrongTile.r, c: wrongTile.c };
@@ -391,6 +395,23 @@ export class CircuitGame {
 
     this.update();
     this.armHintCooldown();
+  }
+
+  pushHistory() {
+    this.history.push(
+      this.grid.flat().map(({ rotDeg, currentMask }) => ({ rotDeg, currentMask })),
+    );
+    if (this.history.length > 60) this.history.shift();
+  }
+
+  undo() {
+    if (this.solved || this.history.length === 0) return;
+    sound.playClick(380);
+    const before = this.history.pop();
+    this.grid.flat().forEach((tile, i) => Object.assign(tile, before[i]));
+    this.hintHighlightTile = null;
+    this.propagatePower(true);
+    this.update();
   }
 
   resetPuzzle() {
@@ -463,7 +484,7 @@ export class CircuitGame {
       visualCells,
       visualSvg,
       metricText: `${this.moves} turns • ${elapsedSec}s`,
-      shareText: `focal • circuit (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} turns\n◆ all ${n} lanterns lit, no leaks`,
+      shareArt: `⚡${"🏮".repeat(n)}`,
     };
   }
 
@@ -581,21 +602,7 @@ export class CircuitGame {
     const lit = this.terminals.filter(
       (t) => this.grid[t.r][t.c].powered,
     ).length;
-    return `
-      <div class="hud-card">
-        <span class="hud-label">lanterns lit</span>
-        <div class="hud-value ${lit === total ? "ok" : ""}">
-          ${lit} / ${total} <span style="font-size:12px;opacity:0.7;">lanterns</span>
-        </div>
-      </div>
-      <div class="hud-card" style="text-align: center;">
-        <span class="hud-label">the current</span>
-        <div class="status-pill ${this.solved ? "solved" : this.leaking() ? "error" : ""}">${this.statusText(lit, total)}</div>
-      </div>
-      <div class="hud-card" style="text-align: right;">
-        <span class="hud-label">pipe turns</span>
-        <div class="hud-value">${this.moves} <span style="font-size:12px;opacity:0.7;">turns</span></div>
-      </div>`;
+    return statusLine(this.statusText(lit, total), `${dots(lit, total)}<b>${lit} of ${total}</b>`);
   }
 
   leaking() {
@@ -640,27 +647,18 @@ export class CircuitGame {
 
     this.container.innerHTML = `
       <div class="game-panel circuit-panel ${this.solved ? "is-solved" : ""}">
-        <div class="circuit-hud" id="cx-hud">${this.hudHtml()}</div>
+        <div id="cx-hud">${this.hudHtml()}</div>
 
         <div class="circuit-stage-wrapper">
           <div class="circuit-board">${tilesHtml}</div>
         </div>
 
-        <div class="action-btns" style="justify-content: space-between; align-items: center; margin-top: 4px;">
-          <button id="circuit-reset-btn" class="btn-secondary" title="Return every pipe to its starting position">${ico("reset")}<span>start fresh</span></button>
-
-          <div class="px-legend">
-            <span><i class="px-lg cx-lg-pipe"></i>turn</span>
-            <span><i class="px-lg px-lg-fixed"></i>bolted</span>
-            <span><i class="px-lg cx-lg-spark"></i>leak</span>
-          </div>
-
-          <button id="circuit-hint-btn" class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}"
-                  style="--cooldown-dur: ${remSec}s" ${isCooldown ? "disabled" : ""}>
-            <span class="btn-text">hint (${this.hintsUsed})</span>
-            <span class="btn-cooldown-wipe"></span>
-          </button>
-        </div>
+        ${controls(
+          undoControl("circuit-undo-btn", this),
+          hintControl("circuit-hint-btn", this, isCooldown, remSec || 3),
+          resetControl("circuit-reset-btn", this),
+        )}
+        ${tip("Tap a pipe to turn it. Light every lantern and leave no open end for the current to leak from. Riveted pipes do not turn.")}
       </div>
     `;
 
@@ -673,6 +671,9 @@ export class CircuitGame {
       });
     });
 
+    this.container
+      .querySelector("#circuit-undo-btn")
+      ?.addEventListener("click", () => this.undo());
     this.container
       .querySelector("#circuit-hint-btn")
       ?.addEventListener("click", () => this.giveHint());
@@ -688,15 +689,12 @@ export class CircuitGame {
     this.hintCooldownTimer = null;
     const btn = this.container.querySelector("#circuit-hint-btn");
     if (!btn) return;
-    btn.querySelector(".btn-text").textContent = `hint (${this.hintsUsed})`;
     const remaining = this.hintCooldownUntil - Date.now();
     if (remaining > 0) {
       btn.classList.add("cooldown-active");
-      btn.setAttribute("disabled", "");
       btn.style.setProperty("--cooldown-dur", `${remaining / 1000}s`);
       this.hintCooldownTimer = setTimeout(() => {
         btn.classList.remove("cooldown-active");
-        btn.removeAttribute("disabled");
       }, remaining);
     }
   }
@@ -726,5 +724,6 @@ export class CircuitGame {
 
     const hud = root.querySelector("#cx-hud");
     if (hud) hud.innerHTML = this.hudHtml();
+    syncControls(root, "circuit", this);
   }
 }

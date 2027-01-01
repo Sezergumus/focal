@@ -8,6 +8,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { control, controls, statusLine, tip } from "./ui.js";
 
 const TOTAL_ROUNDS = 5;
 const MIN_MS = 180;
@@ -21,6 +22,8 @@ const CANYON_LANDMARKS = [
   { numeral: "IV", short: "Hollow", name: "Mist Hollow" },
   { numeral: "V", short: "Cliff", name: "Far Horizon Cliff" },
 ];
+
+const RIDGE_WORDS = ["one", "two", "three", "four", "five"];
 
 // Soft grades instead of points: how close the echo came back to the canyon's.
 const ECHO_GRADES = [
@@ -86,6 +89,7 @@ export class EkoGame {
     this.roundResults = [];
     this.phase = "listen";
     this.isHolding = false;
+    this.heard = false; // the canyon has answered at least once this round
 
     this.bindKeyboard();
     this.render();
@@ -152,6 +156,7 @@ export class EkoGame {
     this.triggerRingPulse("target-ring", 0);
     this.playbackTimer = setTimeout(() => {
       this.triggerRingPulse("target-ring", 1);
+      this.markHeard();
     }, targetMs);
   }
 
@@ -169,6 +174,21 @@ export class EkoGame {
     this.playbackTimer = setTimeout(() => {
       this.triggerRingPulse("user-ring", 1);
     }, ms);
+  }
+
+  markHeard() {
+    if (this.heard) return;
+    this.heard = true;
+    const steps = this.container.querySelector("#eko-steps");
+    if (steps) steps.innerHTML = this.stepsHtml();
+  }
+
+  // Where the player is in the round: listen, hold, compare
+  stepsHtml() {
+    const now = this.phase === "revealed" || this.recordedMs !== null ? 2 : this.heard ? 1 : 0;
+    return ["listen", "hold", "compare"]
+      .map((label, i) => `<li class="${i < now ? "done" : i === now ? "on" : ""}">${i + 1}. ${label}</li>`)
+      .join("");
   }
 
   triggerRingPulse(ringClass, step) {
@@ -198,6 +218,7 @@ export class EkoGame {
     this.holdStartTime = performance.now();
 
     sound.playClick(640, 0.035, "sine", 0.14);
+    this.markHeard();
 
     const padBtn = this.container.querySelector("#eko-pad-btn");
     const padTitle = this.container.querySelector("#eko-pad-title");
@@ -260,6 +281,7 @@ export class EkoGame {
       this.currentRound++;
       this.phase = "listen";
       this.recordedMs = null;
+      this.heard = false;
       sound.playClick(520);
       this.render();
       setTimeout(() => this.playCurrentTargetEcho(), 240);
@@ -268,7 +290,7 @@ export class EkoGame {
       sound.playVictory();
       this.render();
       if (this.onWin) {
-        setTimeout(() => this.onWin(this.getShareSummary()), 350);
+        setTimeout(() => this.onWin(this.getShareSummary()), 1600);
       }
     }
   }
@@ -306,9 +328,7 @@ export class EkoGame {
       gridCols: 5,
       visualCells,
       metricText: `${clear}/${TOTAL_ROUNDS} clear echoes • avg ±${avgError} ms`,
-      shareText: `focal • echo (${this.seed})
-${clear}/${TOTAL_ROUNDS} clear echoes (avg drift: ±${avgError} ms)
-${bars}`,
+      shareArt: bars,
     };
   }
 
@@ -455,11 +475,11 @@ ${bars}`,
             <path d="M 12 20 C 12 15.5, 15.5 12, 20 12 C 24.5 12, 28 15.5, 28 20 C 28 24.5, 24.5 28, 20 28 C 15.5 28, 12 24.5, 12 20 Z" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.75" />
             <circle cx="20" cy="20" r="3.6" fill="currentColor" />
           </svg>
-          <strong id="eko-pad-title" class="pad-title">${hasRec ? "hold to sound it again" : "hold"}</strong>
+          <strong id="eko-pad-title" class="pad-title">${hasRec ? "hold again" : "hold"}</strong>
           <span id="eko-pad-sub" class="pad-sub">
-            ${hasRec ? "or compare by ear, then seal" : "as long as the silence lasted"}
+            ${hasRec ? "or compare, then seal it" : "as long as the silence lasted"}
           </span>
-          <span class="ek-space-tag">spacebar</span>
+          <span class="ek-space-tag mouse-only">spacebar</span>
         </button>
       </div>
     `;
@@ -550,54 +570,64 @@ ${bars}`,
     `;
   }
 
+  controlsHtml(hasRec) {
+    if (this.phase === "finished") {
+      return controls(
+        control({ id: "btn-eko-replay", icon: "reset", label: "call again" }),
+      );
+    }
+    const last = this.currentRound + 1 === TOTAL_ROUNDS;
+    return controls(
+      control({
+        id: "btn-eko-target",
+        icon: "note",
+        label: "hear the canyon",
+        kind: hasRec ? "" : "is-main",
+      }),
+      control({ id: "btn-eko-user", icon: "note", label: "hear yours", disabled: !hasRec }),
+      this.phase === "revealed"
+        ? control({
+            id: "btn-eko-next",
+            icon: last ? "check" : "beam",
+            label: last ? "finish" : "next ridge",
+            kind: "is-main",
+          })
+        : control({
+            id: "btn-eko-lock",
+            icon: "check",
+            label: "seal it",
+            kind: hasRec ? "is-main" : "",
+            disabled: !hasRec,
+          }),
+    );
+  }
+
   render() {
     const lastRes = this.roundResults[this.roundResults.length - 1];
     const hasRec = this.recordedMs !== null || this.phase === "revealed";
 
     this.container.innerHTML = `
       <div class="game-panel eko-panel ${this.phase === "finished" ? "is-solved" : ""}">
-        <!-- Top Canyon & Sea Acoustic Panorama -->
-        ${this.renderCanyonPanorama(lastRes)}
+        ${statusLine(
+          this.phase === "finished"
+            ? "All five ridges charted"
+            : `Ridge ${RIDGE_WORDS[this.currentRound]}, ${CANYON_LANDMARKS[this.currentRound].name}`,
+          this.rounds
+            .map((_, i) => {
+              const res = this.roundResults[i];
+              const now = i === this.currentRound && this.phase !== "finished";
+              return `<i class="status-dot-mark ${res ? `on is-${res.grade}` : now ? "is-now" : ""}" title="${CANYON_LANDMARKS[i].name}${res ? `: ${this.gradeOf(res).label}` : ""}"></i>`;
+            })
+            .join(""),
+        )}
+        ${this.phase === "finished" ? "" : `<ol class="eko-steps" id="eko-steps">${this.stepsHtml()}</ol>`}
 
-        <!-- 5-Ridge Canyon Log Strip -->
-        <div class="denge-regions-bar ek-rounds-bar">
-          ${Array.from({ length: TOTAL_ROUNDS }, (_, idx) => {
-            const res = this.roundResults[idx];
-            const lm = CANYON_LANDMARKS[idx];
-            const isCurrent =
-              idx === this.currentRound && this.phase !== "finished";
-            return `
-              <div class="region-chip ${res ? "done" : ""} ${isCurrent ? "is-current-round" : ""}">
-                <span class="region-dot" style="background:${res ? "#9fe3c4" : isCurrent ? "#ffd978" : "rgba(255,255,255,0.2)"}"></span>
-                <span>${lm.numeral} · ${lm.short}</span>
-                <strong>${res ? this.gradeOf(res).short : "—"}</strong>
-              </div>
-            `;
-          }).join("")}
-        </div>
+        <!-- Top Canyon & Sea Acoustic Panorama (wide screens) -->
+        ${this.renderCanyonPanorama(lastRes)}
 
         <!-- Sculptural Acoustic Centerpiece Stage -->
         <div class="denge-stage">
           <div class="denge-board-3d eko-sculpt-card ${this.phase === "revealed" ? "board-locked" : ""}">
-            ${
-              this.phase !== "finished"
-                ? `
-              <!-- Top Listen Comparison Controls -->
-              <div class="eko-compare-bar">
-                <button id="btn-eko-target" class="eko-listen-pill target" type="button">
-                  <span class="pill-dot cyan"></span>
-                  <span>hear the canyon</span>
-                </button>
-
-                <button id="btn-eko-user" class="eko-listen-pill user ${hasRec ? "" : "disabled"}" type="button" ${hasRec ? "" : "disabled"}>
-                  <span class="pill-dot amber"></span>
-                  <span>${hasRec ? "hear your echo" : "no echo yet"}</span>
-                </button>
-              </div>
-            `
-                : ""
-            }
-
             <!-- Central Tactile Acoustic Pad / Reveal Display / Final Log -->
             ${
               this.phase === "listen"
@@ -607,36 +637,11 @@ ${bars}`,
                   : this.renderFinishedLog()
             }
 
-            <!-- Bottom Action Button inside Sculptural Frame -->
-            <div class="eko-card-actions">
-              ${
-                this.phase === "listen"
-                  ? `
-                <button id="btn-eko-lock" class="white-pill-btn ${this.recordedMs !== null ? "" : "btn-disabled"}" ${this.recordedMs !== null ? "" : "disabled"}>
-                  ${this.recordedMs !== null ? `<span>seal your echo</span>${ico("beam")}` : "hold the pad first"}
-                </button>
-              `
-                  : this.phase === "revealed"
-                    ? `
-                <button id="btn-eko-next" class="white-pill-btn">
-                  ${this.currentRound + 1 < TOTAL_ROUNDS ? `<span>next ridge</span>${ico("beam")}` : `<span>close the valley log</span>`}
-                </button>
-              `
-                    : `
-                <button id="btn-eko-replay" class="subtle-pill-btn">
-                  ${ico("reset")}<span>call into the canyon again</span>
-                </button>
-              `
-              }
-            </div>
           </div>
         </div>
 
-        <div class="game-footer-bar">
-          <div class="quick-tip">
-            listen to the call ${ico("beam")} hold the pad (or <strong>spacebar</strong>) for the same silence ${ico("beam")} compare by ear, then seal
-          </div>
-        </div>
+        ${this.controlsHtml(hasRec)}
+        ${tip(`Listen to the call, hold the pad <span class="mouse-only">(or <strong>spacebar</strong>)</span> for the same silence, compare by ear, then seal it.`)}
       </div>
     `;
 

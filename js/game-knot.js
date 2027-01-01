@@ -5,6 +5,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { controls, hintControl, resetControl, statusLine, syncControls, tip, undoControl } from "./ui.js";
 import { isTouch } from "./touch.js";
 
 const MIN_STAR_GAP = 10; // stars cannot be stacked on top of one another
@@ -71,6 +72,7 @@ export class KnotGame {
     this.solved = false;
     this.startTime = Date.now();
     this.draggedNodeId = null;
+    this.history = []; // star positions for undo
     this.hintNodeId = null;
     this.hintCooldownUntil = 0;
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
@@ -433,6 +435,7 @@ export class KnotGame {
     this.svgRect = svgEl.getBoundingClientRect();
 
     this.draggedNodeId = nodeId;
+    this.dragStart = this.positions();
     this.hintNodeId = null;
     this.setFocus(nodeId);
     const node = this.nodes[nodeId];
@@ -536,7 +539,12 @@ export class KnotGame {
     if (this.draggedNodeId === null) return;
     const id = this.draggedNodeId;
     this.draggedNodeId = null;
-    this.moves++;
+    const before = this.dragStart[id];
+    const moved = before.x !== this.nodes[id].x || before.y !== this.nodes[id].y;
+    if (moved) {
+      this.pushHistory(this.dragStart);
+      this.moves++;
+    }
     this.setFocus(null);
 
     window.removeEventListener("pointermove", this.onPointerMove);
@@ -550,8 +558,7 @@ export class KnotGame {
     this.computeIntersections();
     this.updateSVGPositions();
     this.stopCanvas();
-    const movesEl = this.container.querySelector("#knot-moves-val");
-    if (movesEl) movesEl.textContent = this.moves;
+    syncControls(this.container, "knot", this);
 
     if (this.intersections.length === 0 && !this.solved) this.handleWin();
   }
@@ -569,7 +576,7 @@ export class KnotGame {
 
     this.render();
 
-    if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1100);
+    if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1600);
   }
 
   // ------------------------------------------------------------------ drag canvas (phones)
@@ -795,35 +802,19 @@ export class KnotGame {
     if (stage.dataset.count === String(this.intersections.length)) return;
     stage.dataset.count = this.intersections.length;
 
-    const countEl = this.container.querySelector("#knot-count-val");
-    if (countEl) {
-      countEl.innerHTML = `${this.intersections.length} <span style="font-size:12px;opacity:0.7;">crossings</span>`;
-      countEl.className = `hud-value ${this.intersections.length === 0 ? "ok" : ""}`;
-    }
-
-    const statusPill = this.container.querySelector("#knot-status-pill");
-    if (statusPill) {
-      statusPill.innerHTML = this.statusText();
-      statusPill.className = `status-pill ${this.intersections.length === 0 ? "solved" : "error"}`;
-    }
-
-    const clarity = this.container.querySelector("#knot-clarity-fill");
-    if (clarity) {
-      const pct = this.solved
-        ? 100
-        : Math.round(
-            100 *
-              (1 -
-                Math.min(1, this.intersections.length / this.initialCrossings)),
-          );
-      clarity.style.transform = `scaleX(${pct / 100})`;
-    }
+    this.container.querySelector(".status-text").innerHTML = this.statusText();
+    this.container.querySelector(".status-side").innerHTML = this.countHtml();
   }
 
   statusText() {
     if (this.intersections.length === 0) return `${ico("check")} The sky is clear`;
     if (this.intersections.length <= 2) return "The haze is thinning";
     return "Threads cross in the haze";
+  }
+
+  countHtml() {
+    const n = this.intersections.length;
+    return n === 0 ? "" : `<b>${n} ${n === 1 ? "crossing" : "crossings"} left</b>`;
   }
 
   intersectionsHtml() {
@@ -837,7 +828,26 @@ export class KnotGame {
       .join("");
   }
 
-  // ------------------------------------------------------------------ hint / reset
+  // ------------------------------------------------------------------ undo / hint / reset
+
+  positions() {
+    return this.nodes.map(({ x, y }) => ({ x, y }));
+  }
+
+  pushHistory(positions) {
+    this.history.push(positions);
+    if (this.history.length > 60) this.history.shift();
+  }
+
+  undo() {
+    if (this.solved || this.history.length === 0 || this.draggedNodeId !== null) return;
+    sound.playClick(380);
+    this.history.pop().forEach((pos, i) => Object.assign(this.nodes[i], pos));
+    this.hintNodeId = null;
+    this.computeIntersections();
+    this.lastIntersectionCount = this.intersections.length;
+    this.render();
+  }
 
   giveHint() {
     if (this.solved || this.intersections.length === 0) return;
@@ -864,6 +874,7 @@ export class KnotGame {
     const nx = Math.round(node.x * 0.5 + node.solX * 0.5);
     const ny = Math.round(node.y * 0.5 + node.solY * 0.5);
     if (!this.tooCloseToOther(node.id, nx, ny)) {
+      this.pushHistory(this.positions());
       node.x = nx;
       node.y = ny;
     }
@@ -881,6 +892,7 @@ export class KnotGame {
   resetPuzzle() {
     if (this.solved) return;
     sound.playClick(320);
+    this.history = [];
     this.nodes.forEach((n) => {
       n.x = n.initialX;
       n.y = n.initialY;
@@ -930,6 +942,7 @@ export class KnotGame {
 
     return {
       gameName: "KNOT",
+      story: this.template.epilogue,
       subtitle: `${this.template.name}: ${this.nodes.length} stars freed`,
       seed: this.seed,
       moves: this.moves,
@@ -945,7 +958,7 @@ export class KnotGame {
       visualCells,
       visualSvg,
       metricText: `${this.moves} moves • ${elapsedSec}s`,
-      shareText: `focal • knot (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} moves\n✦ ${this.template.name}: 0 crossings`,
+      shareArt: `⭐✨⭐ ${this.template.name}`,
     };
   }
 
@@ -1001,40 +1014,9 @@ export class KnotGame {
       })
       .join("");
 
-    const clarityPct = this.solved
-      ? 100
-      : Math.round(
-          100 *
-            (1 -
-              Math.min(1, this.intersections.length / this.initialCrossings)),
-        );
-
     this.container.innerHTML = `
       <div class="game-panel knot-panel ${this.solved ? "is-solved" : ""}">
-        <div class="knot-hud">
-          <div class="hud-card">
-            <span class="hud-label">crossing threads</span>
-            <div id="knot-count-val" class="hud-value ${this.intersections.length === 0 ? "ok" : ""}">
-              ${this.intersections.length} <span style="font-size:12px;opacity:0.7;">crossings</span>
-            </div>
-          </div>
-
-          <div class="hud-card" style="text-align: center;">
-            <span class="hud-label">the night sky</span>
-            <div id="knot-status-pill" class="status-pill ${this.solved ? "solved" : "error"}">${this.statusText()}</div>
-          </div>
-
-          <div class="hud-card" style="text-align: right;">
-            <span class="hud-label">stars moved</span>
-            <div class="hud-value"><span id="knot-moves-val">${this.moves}</span> <span style="font-size:12px;opacity:0.7;">moves</span></div>
-          </div>
-        </div>
-
-        <div class="knot-clarity" title="How clear the sky has become">
-          <span class="knot-clarity-label">haze</span>
-          <div class="knot-clarity-track"><div id="knot-clarity-fill" class="knot-clarity-fill" style="transform:scaleX(${clarityPct / 100})"></div></div>
-          <span class="knot-clarity-label">clear</span>
-        </div>
+        ${statusLine(this.statusText(), this.solved ? `<b>${this.template.name}</b>` : this.countHtml())}
 
         <div class="knot-stage-wrapper">
           <div class="knot-canvas-container ${this.solved ? "is-clear" : ""}">
@@ -1069,31 +1051,15 @@ export class KnotGame {
               <g class="knot-nodes-group" filter="url(#knot-glow)">${nodesHtml}</g>
             </svg>
             <canvas id="knot-drag-canvas" class="knot-drag-canvas" aria-hidden="true"></canvas>
-            ${
-              this.solved
-                ? `
-              <div class="knot-reveal">
-                <div class="knot-reveal-name">${this.template.name}</div>
-                <div class="knot-reveal-text">${this.template.epilogue}</div>
-              </div>`
-                : ""
-            }
           </div>
         </div>
 
-        <div class="action-btns" style="justify-content: space-between; align-items: center; margin-top: 4px;">
-          <button id="knot-reset-btn" class="btn-secondary" title="Return the stars to where you found them">${ico("reset")}<span>start fresh</span></button>
-
-          <div style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); text-align: center;">
-            touch a star to light its threads. Ringed stars stay in place.
-          </div>
-
-          <button id="knot-hint-btn" class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}"
-                  style="--cooldown-dur: ${remSec}s" ${isCooldown ? "disabled" : ""}>
-            <span class="btn-text">hint (${this.hintsUsed})</span>
-            <span class="btn-cooldown-wipe"></span>
-          </button>
-        </div>
+        ${controls(
+          undoControl("knot-undo-btn", this),
+          hintControl("knot-hint-btn", this, isCooldown, remSec || 3),
+          resetControl("knot-reset-btn", this),
+        )}
+        ${tip("Drag the stars until no threads cross. Touch a star to light its threads. Ringed stars stay in place.")}
       </div>
     `;
 
@@ -1109,6 +1075,9 @@ export class KnotGame {
     });
 
     this.container
+      .querySelector("#knot-undo-btn")
+      ?.addEventListener("click", () => this.undo());
+    this.container
       .querySelector("#knot-hint-btn")
       ?.addEventListener("click", () => this.giveHint());
     this.container
@@ -1121,7 +1090,6 @@ export class KnotGame {
         const btn = this.container.querySelector("#knot-hint-btn");
         if (btn) {
           btn.classList.remove("cooldown-active");
-          btn.removeAttribute("disabled");
         }
       }, remSec * 1000);
     }

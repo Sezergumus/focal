@@ -1751,21 +1751,18 @@
       </div>
     </div>
 
-    <!-- Win Modal (Instrument in tune) -->
-    <div id="win-modal" class="modal-backdrop hidden">
-      <div class="modal-card win-card">
-        <button id="close-win-btn" class="modal-close-btn" aria-label="Close">
-          <svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg>
-        </button>
-        <div id="win-modal-body"></div>
-        <div class="win-modal-actions">
-          <button id="btn-copy-share" class="white-pill-btn">
-            <span>share this note</span>
-          </button>
-          <button id="btn-win-next" class="accent-pill-btn hidden"></button>
-        </div>
+    <!-- Finish screen: a sheet under the solved board on phones, a centered window elsewhere -->
+    <div id="win-backdrop"></div>
+    <section id="win-modal" class="win-sheet hidden" role="dialog" aria-labelledby="win-title">
+      <button id="close-win-btn" class="win-sheet-handle" aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
+      <div id="win-modal-body"></div>
+      <button id="btn-win-next" class="win-sheet-next"></button>
+      <div class="win-sheet-links">
+        <button id="btn-copy-share">share</button>
+        <button id="btn-win-mode"></button>
+        <button id="btn-win-hub">back to the desk</button>
       </div>
-    </div>
+    </section>
 
     <script type="module" src="./js/observatory-main.js"></script>
     <script type="module" src="./js/pwa-install.js"></script>

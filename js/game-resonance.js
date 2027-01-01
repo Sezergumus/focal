@@ -8,10 +8,23 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { controls, hintControl, resetControl, statusLine, tip, undoControl } from "./ui.js";
 import { hasPanel, patchPanel } from "./patch.js";
+import { reducedMotion } from "./touch.js";
 
 const GRID_SIZE = 6;
 const HALF = 3; // 3 Blue (+) and 3 Orange (-) in every row and column
+
+// Shared by every arc, so it is drawn once per panel
+const WAVE_DEFS = `
+  <svg class="rz-defs" width="0" height="0" aria-hidden="true"><defs>
+    <linearGradient id="rz-crest-line" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8fbff"/><stop offset="1" stop-color="#6fb4e0"/></linearGradient>
+    <linearGradient id="rz-crest-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fdcf6" stop-opacity="0.55"/><stop offset="1" stop-color="#9fdcf6" stop-opacity="0"/></linearGradient>
+    <linearGradient id="rz-trough-line" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff0cf"/><stop offset="1" stop-color="#f2925a"/></linearGradient>
+    <linearGradient id="rz-trough-fill" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ffb870" stop-opacity="0.55"/><stop offset="1" stop-color="#ffb870" stop-opacity="0"/></linearGradient>
+  </defs></svg>`;
+
+const SWELL_MS = 380;
 
 export class ResonanceGame {
   constructor(containerEl, onWinCallback) {
@@ -34,7 +47,7 @@ export class ResonanceGame {
     this.startTime = 0;
     this.lockedRows = new Set();
     this.history = []; // board snapshots for undo
-    this.lastChanged = null;
+    this.shown = null; // tile values in the last render, to know what to animate
     this.inputMode = "cycle"; // "cycle" | "crest" | "trough"
     this.cellHtml = []; // what each tile looked like in the last render
   }
@@ -57,7 +70,7 @@ export class ResonanceGame {
 
   loadSeed(seedStr) {
     this.history = [];
-    this.lastChanged = null;
+    this.shown = null;
     this.inputMode = "cycle";
     this.seed = seedStr;
     this.moves = 0;
@@ -457,7 +470,6 @@ export class ResonanceGame {
     if (this.solved || this.locked[r][c]) return;
 
     this.pushHistory();
-    this.lastChanged = { r, c };
     const cur = this.board[r][c];
     if (isRightClick) {
       this.board[r][c] = cur === 0 ? -1 : cur === -1 ? 1 : 0;
@@ -514,7 +526,6 @@ export class ResonanceGame {
     empties.forEach(({ r, c }) => {
       this.board[r][c] = fillVal;
     });
-    this.lastChanged = empties[empties.length - 1];
     this.moves++;
     this.hintHighlights = empties.map(({ r, c }) => ({ r, c, isError: false }));
     this.hintIsError = false;
@@ -541,7 +552,7 @@ export class ResonanceGame {
       sound.playVictory();
       this.render();
       if (this.onWin) {
-        setTimeout(() => this.onWin(this.getShareSummary()), 450);
+        setTimeout(() => this.onWin(this.getShareSummary()), 1600);
       }
       return true;
     }
@@ -863,15 +874,11 @@ export class ResonanceGame {
       1,
       Math.round((Date.now() - this.startTime) / 1000),
     );
-    const gridLines = [];
     const visualCells = [];
     for (let r = 0; r < GRID_SIZE; r++) {
-      let line = "";
       for (let c = 0; c < GRID_SIZE; c++) {
-        line += this.board[r][c] === 1 ? "🟦" : "🟧";
         visualCells.push(this.board[r][c] === 1 ? "blue" : "amber");
       }
-      gridLines.push(line);
     }
     return {
       gameName: "RESONANCE",
@@ -889,7 +896,7 @@ export class ResonanceGame {
       gridCols: 6,
       visualCells,
       metricText: `${this.moves} moves • ${elapsedSec}s`,
-      shareText: `focal • resonance (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} moves\n${gridLines.join("\n")}`,
+      shareArt: "🟦🟧🟦🟧🟦🟧",
     };
   }
 
@@ -910,46 +917,36 @@ export class ResonanceGame {
     // Phase offset between crest wave and trough wave:
     // starts out of tune (0.9 rad) and locks to exact pi (destructive cancellation) when solved
     const phaseShift = 0.9 + ratio * (Math.PI - 0.9);
-    const waveAmp = 11;
-    const sumAmp = this.solved ? 0 : Math.max(0.8, 13 * (1 - ratio * 0.92));
+    const calm = this.solved ? 0.3 : 1 - ratio * 0.45;
+    const sumAmp = this.solved ? 0 : Math.max(0.8, 9 * (1 - ratio * 0.92));
 
-    const skyPts = [];
-    const hearthPts = [];
+    const strand = (amp, phase) => {
+      const pts = [];
+      for (let x = 0; x <= W; x += 4) {
+        pts.push(`${x},${(mid - amp * calm * Math.sin((x / W) * Math.PI * 6 + phase)).toFixed(1)}`);
+      }
+      return pts.join(" ");
+    };
+    // Each current is one bright strand with two faint ones trailing inside it
+    const current = (cls, amps, phase) =>
+      amps
+        .map((amp, i) => `<polyline points="${strand(amp, phase + i * 0.14)}" class="${cls} ${i ? `is-faint-${i}` : ""}" />`)
+        .join("");
+
     const sumPts = [];
-
     for (let x = 0; x <= W; x += 3) {
       const t = (x / W) * Math.PI * 6;
-      const ySky = mid - waveAmp * Math.sin(t);
-      const yHearth = mid - waveAmp * Math.sin(t + phaseShift);
-      skyPts.push(`${x},${ySky.toFixed(1)}`);
-      hearthPts.push(`${x},${yHearth.toFixed(1)}`);
-
-      if (hasConflict && !this.solved) {
-        const jag = Math.sin(t * 2.3) * 8 + ((x / 3) % 2 === 0 ? -3.5 : 3.5);
-        sumPts.push(`${x},${(mid + jag).toFixed(1)}`);
-      } else {
-        const ySum = mid - sumAmp * Math.sin(t + phaseShift * 0.5);
-        sumPts.push(`${x},${ySum.toFixed(1)}`);
-      }
-    }
-
-    // 6 column harmonic ticks aligned with the 6 columns
-    let ticks = "";
-    for (let c = 0; c < GRID_SIZE; c++) {
-      const x = ((c + 0.5) / GRID_SIZE) * W;
-      const colDone = state.colStats[c].isMatched;
-      ticks += `<line x1="${x.toFixed(1)}" y1="4" x2="${x.toFixed(1)}" y2="${H - 4}" class="rz-chamber-tick ${colDone ? "is-settled" : ""}" />`;
-      if (colDone) {
-        ticks += `<circle cx="${x.toFixed(1)}" cy="${mid}" r="2.3" class="rz-chamber-node" />`;
-      }
+      const y =
+        hasConflict && !this.solved
+          ? mid + Math.sin(t * 2.3) * 8 + ((x / 3) % 2 === 0 ? -3.5 : 3.5)
+          : mid - sumAmp * Math.sin(t + phaseShift * 0.5);
+      sumPts.push(`${x},${y.toFixed(1)}`);
     }
 
     return `
       <svg viewBox="0 0 ${W} ${H}" class="rz-chamber-svg ${this.solved ? "is-still" : hasConflict ? "is-clash" : ""}" preserveAspectRatio="none">
-        <line x1="0" y1="${mid}" x2="${W}" y2="${mid}" class="rz-chamber-axis" />
-        ${ticks}
-        <polyline points="${skyPts.join(" ")}" class="rz-wave-sky" />
-        <polyline points="${hearthPts.join(" ")}" class="rz-wave-hearth" />
+        ${current("rz-wave-sky", [16, 12, 8], 0)}
+        ${current("rz-wave-hearth", [14, 10, 6], phaseShift)}
         <polyline points="${sumPts.join(" ")}" class="rz-wave-sum" />
       </svg>
     `;
@@ -991,71 +988,61 @@ export class ResonanceGame {
     return `<svg viewBox="0 0 ${W} 16" class="rz-scope ${cls}" preserveAspectRatio="none"><path d="${d}" />${nodes}</svg>`;
   }
 
-  // 3 Crest pips (sky blue) + 3 Trough pips (warm amber) for each row/col meter
-  meterPipsHtml(stat) {
-    let crestPips = "";
-    for (let i = 0; i < HALF; i++) {
-      const on = i < stat.plus;
-      const over = stat.plus > HALF;
-      crestPips += `<i class="rz-pip crest ${on ? (over ? "over" : "on") : ""}"></i>`;
-    }
-    let troughPips = "";
-    for (let i = 0; i < HALF; i++) {
-      const on = i < stat.minus;
-      const over = stat.minus > HALF;
-      troughPips += `<i class="rz-pip trough ${on ? (over ? "over" : "on") : ""}"></i>`;
-    }
-    return `<div class="rz-meter-pips"><span class="rz-pip-group">${crestPips}</span><span class="rz-pip-group">${troughPips}</span></div>`;
+  restGlyph() {
+    return `<svg viewBox="0 0 40 40" class="rz-empty-svg"><circle cx="20" cy="20" r="1.5" class="rz-dial-pivot" /></svg>`;
   }
 
-  // Empty resonator dial SVG
-  restGlyph(isLocked) {
-    return `
-      <svg viewBox="0 0 40 40" class="rz-empty-svg">
-        <circle cx="20" cy="20" r="13.5" class="rz-dial-ring" />
-        <line x1="10" y1="20" x2="30" y2="20" class="rz-dial-horizon" />
-        <circle cx="20" cy="20" r="1.8" class="rz-dial-pivot" />
-      </svg>
-    `;
-  }
-
-  // Sculptural Crest (+1) and Trough (-1) wave medallions
+  // Crest (+1) and trough (-1) arcs mirror each other around the middle of the tile
   waveGlyph(val, isLocked) {
-    const rivets = isLocked
-      ? `<circle cx="6.5" cy="6.5" r="1.3" class="rz-rivet"/><circle cx="33.5" cy="6.5" r="1.3" class="rz-rivet"/><circle cx="6.5" cy="33.5" r="1.3" class="rz-rivet"/><circle cx="33.5" cy="33.5" r="1.3" class="rz-rivet"/>`
+    const kind = val === 1 ? "crest" : "trough";
+    const line =
+      val === 1
+        ? "M4.5 28C11 28 11.5 11.5 20 11.5C28.5 11.5 29 28 35.5 28"
+        : "M4.5 12C11 12 11.5 28.5 20 28.5C28.5 28.5 29 12 35.5 12";
+    const echo =
+      val === 1
+        ? "M10 31C14 31 15 20 20 20C25 20 26 31 30 31"
+        : "M10 9C14 9 15 20 20 20C25 20 26 9 30 9";
+    // Their own drawing: the arc moves as a finished picture, which phones do for free, and the
+    // marks stay put
+    const corners = isLocked
+      ? `<svg viewBox="0 0 40 40" class="rz-corners"><path d="M4 9V6.5Q4 4 6.5 4H9M31 4H33.5Q36 4 36 6.5V9M36 31V33.5Q36 36 33.5 36H31M9 36H6.5Q4 36 4 33.5V31" /></svg>`
       : "";
 
-    if (val === 1) {
-      // Crest: upward wind arch + harmonic echo curve + glowing zenith pearl
-      return `
-        <svg viewBox="0 0 40 40" class="rz-wave" data-k="crest">
-          <circle cx="20" cy="20" r="16" class="rz-medallion-halo" />
-          <circle cx="20" cy="20" r="15.2" class="rz-medallion-ring" />
-          <line x1="7" y1="25" x2="33" y2="25" class="rz-wave-horizon" />
-          <path d="M 8 27 C 14 14, 26 14, 32 27" class="rz-wave-echo" />
-          <path d="M 6 25.5 C 12.5 8.5, 27.5 8.5, 34 25.5" class="rz-wave-main" />
-          <circle cx="20" cy="11.2" r="3.4" class="rz-wave-node-halo" />
-          <circle cx="20" cy="11.2" r="2.1" class="rz-wave-node" />
-          <circle cx="19.3" cy="10.5" r="0.75" class="rz-wave-spark" />
-          ${rivets}
-        </svg>
-      `;
-    }
-
-    // Trough: downward valley curve + harmonic echo curve + glowing nadir ember
     return `
-      <svg viewBox="0 0 40 40" class="rz-wave" data-k="trough">
-        <circle cx="20" cy="20" r="16" class="rz-medallion-halo" />
-        <circle cx="20" cy="20" r="15.2" class="rz-medallion-ring" />
-        <line x1="7" y1="15" x2="33" y2="15" class="rz-wave-horizon" />
-        <path d="M 8 13 C 14 26, 26 26, 32 13" class="rz-wave-echo" />
-        <path d="M 6 14.5 C 12.5 31.5, 27.5 31.5, 34 14.5" class="rz-wave-main" />
-        <circle cx="20" cy="28.8" r="3.4" class="rz-wave-node-halo" />
-        <circle cx="20" cy="28.8" r="2.1" class="rz-wave-node" />
-        <circle cx="19.3" cy="28.1" r="0.75" class="rz-wave-spark" />
-        ${rivets}
+      ${corners}
+      <svg viewBox="0 0 40 40" class="rz-wave" data-k="${kind}">
+        <g class="rz-arc">
+          <path d="${line}Z" fill="url(#rz-${kind}-fill)" />
+          <path d="${echo}" class="rz-wave-echo" />
+          <path d="${line}" class="rz-wave-main" stroke="url(#rz-${kind}-line)" />
+          <circle cx="20" cy="${val === 1 ? 11 : 29}" r="2.6" class="rz-wave-node" />
+        </g>
       </svg>
     `;
+  }
+
+  // Plays once after a render, and only for what that render changed
+  playMotion() {
+    const before = this.shown;
+    this.shown = this.board.map((row) => [...row]);
+    if (!before || reducedMotion()) return;
+
+    const cells = this.panelEl.querySelectorAll(".rz-cell");
+    const arcAt = (r, c) => cells[r * GRID_SIZE + c].querySelector(".rz-wave");
+
+    // A new arc swells out of a flat line; switching wave flips it through the middle
+    for (let r = 0; r < GRID_SIZE; r++) {
+      for (let c = 0; c < GRID_SIZE; c++) {
+        const was = before[r][c];
+        const val = this.board[r][c];
+        if (val === was || val === 0) continue;
+        arcAt(r, c)?.animate(
+          [{ transform: `scaleY(${was === 0 ? 0.04 : -1})` }, { transform: "scaleY(1)" }],
+          { duration: SWELL_MS, easing: "cubic-bezier(0.3, 1.5, 0.5, 1)" },
+        );
+      }
+    }
   }
 
   // Brass phase coupler between two adjacent cells ('=' same phase, '×' opposite phase)
@@ -1066,11 +1053,10 @@ export class ResonanceGame {
       const ok = (eq && v1 === v2) || (!eq && v1 !== v2);
       stateCls = ok ? "is-ok" : "is-bad";
     }
-    const glyph = eq
-      ? `<svg viewBox="0 0 14 14" class="rz-clue-svg"><line x1="3.5" y1="5.2" x2="10.5" y2="5.2"/><line x1="3.5" y1="8.8" x2="10.5" y2="8.8"/></svg>`
-      : `<svg viewBox="0 0 14 14" class="rz-clue-svg"><line x1="4" y1="4" x2="10" y2="10"/><line x1="10" y1="4" x2="4" y2="10"/></svg>`;
+    // Ring and sign share one drawing, so pixel rounding can never push the sign off center
+    const sign = eq ? "M6.5 8H13.5M6.5 12H13.5" : "M7 7L13 13M13 7L7 13";
     const title = eq ? "Same phase" : "Opposite phase";
-    return `<div class="rz-clue ${axis} ${eq ? "eq" : "opp"} ${stateCls}" title="${title}">${glyph}</div>`;
+    return `<div class="rz-clue ${axis} ${eq ? "eq" : "opp"} ${stateCls}" title="${title}"><svg viewBox="0 0 20 20" class="rz-clue-svg"><circle cx="10" cy="10" r="9.25" /><path d="${sign}" /></svg></div>`;
   }
 
   render() {
@@ -1104,25 +1090,16 @@ export class ResonanceGame {
 
     const fresh = patchPanel(this, `
       <div class="game-panel resonance-panel ${this.solved ? "is-solved" : ""}">
-        <!-- Atmospheric Wave Interference Chamber -->
-        <div class="rz-header">
-          <div class="rz-chamber ${this.solved ? "is-still" : hasConflict ? "is-clash" : ""}">
-            <div class="rz-chamber-top">
-              <span class="rz-chamber-title">The restless air</span>
-              <span class="rz-stillness-count">${settled}/${totalLines} lines calm</span>
-            </div>
-            ${this.interferenceChamberSvg(state, settled, totalLines)}
-            <div class="rz-chamber-caption ${this.solved ? "done" : hasConflict ? "over" : ""}">
-              ${
-                this.solved
-                  ? "The currents cancel out and the air hums in stillness"
-                  : hasConflict
-                    ? "Two air currents clash: look for the rose-colored tiles"
-                    : "Align crests and troughs until the golden wave settles flat"
-              }
-            </div>
-          </div>
-        </div>
+        ${statusLine(
+          this.solved
+            ? "The air hums in stillness"
+            : hasConflict
+              ? "Two currents clash"
+              : "The restless air",
+          `<b>${settled} of ${totalLines} lines calm</b>`,
+        )}
+        ${WAVE_DEFS}
+        <div class="rz-chamber">${this.interferenceChamberSvg(state, settled, totalLines)}</div>
 
         <div class="rz-stage">
           <div class="rz-board ${this.solved ? "is-still" : ""}" oncontextmenu="return false;">
@@ -1130,22 +1107,7 @@ export class ResonanceGame {
           </div>
         </div>
 
-        ${
-          this.hintMessage
-            ? `
-          <div class="res-hint-banner ${this.hintIsError ? "error" : "active"}" id="res-hint-banner" title="Click to dismiss">
-            <span class="res-hint-badge">${this.hintIsError ? ico("ripple") : ico("lantern")}</span>
-            <span class="res-hint-text">${this.hintMessage}</span>
-          </div>
-        `
-            : ""
-        }
-
-        <div class="game-footer-bar">
-          <div class="quick-tip">
-            <strong>3 crests and 3 troughs</strong> in every row and column. Never <strong>3 alike</strong> in a row. ${ico("same")} same wave, ${ico("opposite")} opposite wave.
-          </div>
-          <div class="action-btns action-btns-split">
+        <div class="mode-row">
             <div class="sonar-mode-pill rz-mode-pill" title="What a tap places">
               <button class="sonar-mode-btn ${this.inputMode === "cycle" ? "active" : ""}" data-mode="cycle" title="Cycle through empty, crest and trough">
                 cycle
@@ -1159,19 +1121,30 @@ export class ResonanceGame {
                 trough
               </button>
             </div>
-            <button class="btn-secondary btn-push-right" id="res-undo-btn" ${this.history.length === 0 || this.solved ? "disabled" : ""}>${ico("undo")}<span>undo</span></button>
-            <button class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}" id="res-hint-btn" style="--cooldown-dur: 3s">
-              <span class="btn-cooldown-wipe"></span>
-              <span class="btn-text">hint</span>
-            </button>
-            <button class="btn-secondary" id="res-reset-btn">${ico("reset")}<span>start fresh</span></button>
-          </div>
         </div>
+
+        ${
+          this.hintMessage
+            ? `
+          <div class="res-hint-banner ${this.hintIsError ? "error" : "active"}" id="res-hint-banner" title="Click to dismiss">
+            <span class="res-hint-badge">${this.hintIsError ? ico("ripple") : ico("lantern")}</span>
+            <span class="res-hint-text">${this.hintMessage}</span>
+          </div>
+        `
+            : ""
+        }
+
+        ${controls(
+          undoControl("res-undo-btn", this),
+          hintControl("res-hint-btn", this, isCooldown),
+          resetControl("res-reset-btn", this),
+        )}
+        ${tip(`<strong>3 crests and 3 troughs</strong> in every row and column. Never <strong>3 alike</strong> in a row. ${ico("same")} same wave, ${ico("opposite")} opposite wave.`)}
       </div>
     `);
 
-    this.lastChanged = null;
     if (fresh) this.bindPanel(fresh);
+    this.playMotion();
 
     if (this.hintCooldownTimer) clearTimeout(this.hintCooldownTimer);
     if (isCooldown) {
@@ -1222,11 +1195,10 @@ export class ResonanceGame {
     const isLocked = this.locked[r][c];
     const hasConflict = state.conflicts.has(`${r},${c}`);
     const lineSettled = state.rowStats[r].isMatched || state.colStats[c].isMatched;
-    const popped = this.lastChanged && this.lastChanged.r === r && this.lastChanged.c === c;
 
     const inner =
       val === 0
-        ? this.restGlyph(isLocked)
+        ? this.restGlyph()
         : this.waveGlyph(val, isLocked);
 
     let hClueHtml = "";
@@ -1242,7 +1214,7 @@ export class ResonanceGame {
     const hintClass = hintItem ? (hintItem.isError ? "cell-hint-error" : "cell-hint-glow") : "";
 
     return `
-      <div class="rz-cell ${val === 1 ? "is-crest" : val === -1 ? "is-trough" : "is-empty"} ${isLocked ? "is-locked" : ""} ${hasConflict ? "is-clash" : ""} ${lineSettled ? "in-settled-line" : ""} ${popped ? "just-changed" : ""} ${hintClass}"
+      <div class="rz-cell ${val === 1 ? "is-crest" : val === -1 ? "is-trough" : "is-empty"} ${isLocked ? "is-locked" : ""} ${hasConflict ? "is-clash" : ""} ${lineSettled ? "in-settled-line" : ""} ${hintClass}"
            style="--z: ${GRID_SIZE * GRID_SIZE - r * GRID_SIZE - c}"
            data-r="${r}" data-c="${c}" title="${isLocked ? "Fixed harmonic anchor" : "Tap to tune wave phase"}">
         ${inner}

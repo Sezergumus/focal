@@ -12,6 +12,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { control, controls, hintControl, resetControl, statusLine, tip, undoControl } from "./ui.js";
 import { patchPanel } from "./patch.js";
 import { haptic, reducedMotion } from "./touch.js";
 
@@ -321,7 +322,7 @@ export class SpectrumGame {
       this.render();
 
       if (this.onWin) {
-        setTimeout(() => this.onWin(this.getShareSummary()), 650);
+        setTimeout(() => this.onWin(this.getShareSummary()), 1600);
       }
     }
   }
@@ -448,66 +449,8 @@ export class SpectrumGame {
       gridCols: 7,
       visualCells,
       metricText: `${this.moves} swaps • ${elapsedSec}s`,
-      shareText: `focal • spectrum (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} swaps\n🌈 seven voices tuned by ear`,
+      shareArt: "🟥🟧🟨🟩🟦🟪",
     };
-  }
-
-  // Top Starlight Spectroscope: a live ribbon of the rack's colors. Colors are decoys, so it carries
-  // no pitch information; the string nodes only light up for the vial you just heard.
-  renderSpectroscopeChamber() {
-    const W = 420;
-    const H = 68;
-    const n = this.tubes.length;
-    const xs = this.tubes.map((_, i) =>
-      Math.round(34 + (i * (W - 68)) / (n - 1)),
-    );
-
-    const gradStops = this.tubes
-      .map(
-        (t, i) =>
-          `<stop offset="${Math.round((i / (n - 1)) * 100)}%" stop-color="${t.color}" />`,
-      )
-      .join("");
-
-    let nodesHtml = "";
-    for (let i = 0; i < n; i++) {
-      const t = this.tubes[i];
-      const x = xs[i];
-      const isActive = this.activePlayingIdx === i;
-      nodesHtml += `
-        <line x1="${x}" y1="10" x2="${x}" y2="58" class="sp-string-line ${this.solved ? "is-aligned" : ""}" />
-        ${isActive ? `<circle cx="${x}" cy="33" r="9.5" fill="none" stroke="${t.color}" class="sp-node-ripple" />` : ""}
-        <circle cx="${x}" cy="33" r="4.2" fill="${t.color}" stroke="#ffffff" stroke-width="1" class="sp-pitch-node" />
-        <text x="${x}" y="65" text-anchor="middle" class="sp-node-label">${this.solved ? t.note : "?"}</text>
-      `;
-    }
-
-    const caption = this.solved
-      ? "All seven vials chime from lowest to highest: the starlight is in tune"
-      : "Colors are decoys. Order the vials by ear, lowest voice first";
-
-    return `
-      <div class="sp-chamber ${this.solved ? "is-still" : ""}">
-        <div class="sp-chamber-top">
-          <span class="sp-chamber-title">The seven vials</span>
-          <span class="sp-chamber-count">${this.moves} swaps</span>
-        </div>
-
-        <svg viewBox="0 0 ${W} ${H}" class="sp-chamber-svg" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="sp-live-spectrum" x1="0" y1="0" x2="1" y2="0">
-              ${gradStops}
-            </linearGradient>
-          </defs>
-          <rect x="20" y="10" width="${W - 40}" height="46" rx="10" fill="url(#sp-live-spectrum)" class="sp-spectrum-band" />
-          ${nodesHtml}
-        </svg>
-
-        <div class="sp-chamber-caption ${this.solved ? "done" : ""}">
-          ${caption}
-        </div>
-      </div>
-    `;
   }
 
   // Handcrafted SVG Alchemical Glass Vial of Starlight
@@ -626,17 +569,15 @@ export class SpectrumGame {
         <div class="spectrum-tube ${isPlaying ? "is-playing" : ""} ${isCorrect ? "is-aligned" : ""} ${isHinted ? "cell-hint-glow" : ""} ${this.solved ? "is-solved-tube" : ""}"
              data-index="${idx}"
              style="--tube-color: ${tube.color};"
-             title="Tap to hear, drag onto another vial to swap">
+             title="Tap to hear, drag onto another vial to swap"
+             aria-label="${tube.short} vial">
           <div class="tube-top-cap">
             <span class="tube-slot-num">0${idx + 1}</span>
           </div>
 
           ${this.renderVialSvg(tube, idx, isPlaying, isCorrect)}
 
-          <div class="tube-bottom-info">
-            <strong class="tube-note">${this.solved ? tube.note : "?"}</strong>
-            <span class="tube-name">${tube.short}</span>
-          </div>
+          ${this.solved ? `<strong class="tube-note">${tube.note}</strong>` : ""}
         </div>
       `;
       })
@@ -644,8 +585,10 @@ export class SpectrumGame {
 
     const fresh = patchPanel(this, `
       <div class="game-panel spectrum-panel ${this.solved ? "is-solved" : ""}">
-        <!-- Top Starlight Spectroscope & Melody Wave Chamber -->
-        ${this.renderSpectroscopeChamber()}
+        ${statusLine(
+          this.solved ? "Seven voices in tune" : "Lowest voice first, by ear",
+          `<b>${this.moves} ${this.moves === 1 ? "swap" : "swaps"}</b>`,
+        )}
 
         <!-- Horizontal Starlight Vials Rack -->
         <div class="spectrum-rack-wrapper">
@@ -654,12 +597,7 @@ export class SpectrumGame {
           </div>
         </div>
 
-        <!-- Sequence Chime Audition Button -->
-        <div style="display: flex; justify-content: center; gap: 12px; margin: 2px 0 4px;">
-          <button id="spectrum-play-seq-btn" class="subtle-pill-btn sp-audition-btn" ${this.isPlayingSequence ? "disabled" : ""}>
-            ${ico("note")}<span>${this.isPlayingSequence ? "listening…" : "hear the melody"}</span>
-          </button>
-        </div>
+        <div class="sp-axis"><span>low</span><i></i><span>high</span></div>
 
         ${
           this.hintMessage
@@ -672,27 +610,27 @@ export class SpectrumGame {
             : ""
         }
 
-        <!-- Bottom Controls -->
-        <div class="game-footer-bar">
-          <div class="quick-tip">
-            tap a vial to hear it, drag it onto another to trade places. Lowest voice on the left, highest on the right.
-          </div>
-          <div class="action-btns action-btns-split action-btns-2x2">
-            <button id="spectrum-undo-btn" class="btn-secondary" ${this.history.length === 0 || this.solved ? "disabled" : ""}>${ico("undo")}<span>undo</span></button>
-            <button id="spectrum-reset-btn" class="btn-secondary" title="Return the vials to where you found them">
-              ${ico("reset")}<span>start fresh</span>
-            </button>
-            <button id="spectrum-check-btn" class="btn-secondary btn-push-right ${isCooldown ? "cooldown-active" : ""}"
-                    title="Hear how many vials are in their place" ${isCooldown || this.solved ? "disabled" : ""}>
-              check order (${this.checksUsed})
-            </button>
-            <button id="spectrum-hint-btn" class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}"
-                    style="--cooldown-dur: 3s" ${isCooldown ? "disabled" : ""}>
-              <span class="btn-text">hint (${this.hintsUsed})</span>
-              <span class="btn-cooldown-wipe"></span>
-            </button>
-          </div>
-        </div>
+        ${controls(
+          undoControl("spectrum-undo-btn", this),
+          hintControl("spectrum-hint-btn", this, isCooldown),
+          control({
+            id: "spectrum-play-seq-btn",
+            icon: "note",
+            label: this.isPlayingSequence ? "listening" : "hear all",
+            kind: `is-main ${this.isPlayingSequence ? "is-busy" : ""}`,
+            disabled: this.isPlayingSequence,
+          }),
+          control({
+            id: "spectrum-check-btn",
+            icon: "check",
+            label: "check",
+            kind: isCooldown ? "cooldown-active" : "",
+            disabled: isCooldown || this.solved,
+            title: "See how many vials are in their place",
+          }),
+          resetControl("spectrum-reset-btn", this),
+        )}
+        ${tip("Tap a vial to hear it, drag it onto another to trade places. Lowest voice on the left, highest on the right. The colors mean nothing. Check tells how many vials are in place.")}
       </div>
     `);
 
@@ -705,7 +643,7 @@ export class SpectrumGame {
           const btn = this.container.querySelector(id);
           if (btn) {
             btn.classList.remove("cooldown-active");
-            btn.removeAttribute("disabled");
+            btn.disabled = this.solved;
           }
         }
       }, remSec * 1000);

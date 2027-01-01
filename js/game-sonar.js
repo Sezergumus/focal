@@ -10,6 +10,7 @@
 import { createRNG } from './rng.js';
 import { sound } from './audio.js';
 import { ico } from './icons.js';
+import { control, controls, dots, hintControl, resetControl, statusLine, tip, undoControl } from './ui.js';
 import { patchPanel } from './patch.js';
 import { isTouch } from './touch.js';
 
@@ -46,6 +47,7 @@ export class SonarGame {
     this.inputMode = 'cycle';  // 'cycle' | 'ship' | 'water'
     this.moveCount = 0;
     this.hintsUsed = 0;
+    this.history = [];         // board snapshots for undo
     this.hintHighlights = [];  // array of { r, c, isError }
     this.hintCooldownUntil = 0;
     this.hintCooldownTimer = null;
@@ -62,6 +64,7 @@ export class SonarGame {
     this.seed = seedStr;
     this.moveCount = 0;
     this.hintsUsed = 0;
+    this.history = [];
     this.activePingsRemaining = 2;
     this.pingArmed = false;
     this.inputMode = 'cycle';
@@ -95,8 +98,29 @@ export class SonarGame {
     this.startOscilloscopeLoop();
   }
 
+  pushHistory(board = this.board) {
+    this.history.push(board.map((row) => [...row]));
+    if (this.history.length > 60) this.history.shift();
+  }
+
+  undo() {
+    if (this.solved || this.history.length === 0) return;
+    sound.playClick(380);
+    this.board = this.history.pop();
+    this.lockedShips = new Set(
+      this.ships
+        .filter((ship) => ship.cells.every(({ r, c }) => this.board[r][c] === CELL_SHIP))
+        .map((ship) => ship.id)
+    );
+    this.pingArmed = false;
+    this.hintHighlights = [];
+    this.statusMessage = 'One step back';
+    this.render();
+  }
+
   resetBoard() {
     if (this.solved) return;
+    this.history = [];
     sound.playClick(340);
     this.moveCount++;
     this.lockedShips.clear();
@@ -525,6 +549,7 @@ export class SonarGame {
     }
 
     const current = this.board[r][c];
+    this.pushHistory();
     this.moveCount++;
 
     if (isRightClick) {
@@ -591,6 +616,7 @@ export class SonarGame {
 
     // If hydrophone target is satisfied, auto-fill remaining empty cells with water
     if (placedShips === targetCount && emptyCells.length > 0) {
+      this.pushHistory();
       emptyCells.forEach(cell => {
         this.board[cell.r][cell.c] = CELL_WATER;
       });
@@ -632,6 +658,8 @@ export class SonarGame {
 
     const trueVal = this.solutionGrid[r][c];
     this.board[r][c] = trueVal;
+    // What a ping revealed stays known, even after undo
+    for (const board of this.history) board[r][c] = trueVal;
     this.hintHighlights = [{ r, c, isError: false }];
 
     sound.playSonarPing(r + 1, trueVal === CELL_SHIP);
@@ -654,7 +682,13 @@ export class SonarGame {
     if (this.solved) return;
     if (this.hintCooldownUntil && Date.now() < this.hintCooldownUntil) return;
     this.pingArmed = false;
+    const before = this.board.map((row) => [...row]);
+    this.pushHistory(before);
     this.giveHintInner();
+    if (String(before) === String(this.board)) {
+      this.history.pop();
+      this.render();
+    }
     if (!this.solved) {
       this.checkWinCondition();
       if (this.solved) this.render();
@@ -1027,7 +1061,7 @@ export class SonarGame {
       this.statusMessage = 'All six boats found: the harbor waters are still';
       sound.playVictory();
       if (this.onWin) {
-        setTimeout(() => this.onWin(this.getShareSummary()), 400);
+        setTimeout(() => this.onWin(this.getShareSummary()), 1600);
       }
     }
   }
@@ -1092,21 +1126,16 @@ export class SonarGame {
 
   getShareSummary() {
     const elapsedSec = Math.max(1, Math.round((Date.now() - this.startTime) / 1000));
-    const gridLines = [];
     const visualCells = [];
 
     for (let r = 0; r < GRID_SIZE; r++) {
-      let line = '';
       for (let c = 0; c < GRID_SIZE; c++) {
         if (this.solutionGrid[r][c] === CELL_SHIP) {
-          line += '🟩';
           visualCells.push('active');
         } else {
-          line += '⬛';
           visualCells.push('empty');
         }
       }
-      gridLines.push(line);
     }
 
     return {
@@ -1125,7 +1154,7 @@ export class SonarGame {
       gridCols: 6,
       visualCells,
       metricText: `6/6 fleet • ${elapsedSec}s`,
-      shareText: `focal • sonar (${this.seed})\n⚓ 6/6 boats found | ⏱ ${elapsedSec}s\n${gridLines.join('\n')}`
+      shareArt: "🌊⛵🌊🚢🌊⛵",
     };
   }
 
@@ -1174,20 +1203,17 @@ export class SonarGame {
 
     const fresh = patchPanel(this, `
       <div class="game-panel sonar-panel ${this.solved ? 'is-solved' : ''} ${this.pingArmed ? 'ping-armed' : ''}">
-        <!-- Fleet Status HUD Bar -->
-        <div class="denge-regions-bar sonar-fleet-hud">
-          <div class="region-chip ${cruiserCount === 1 ? 'done' : ''}" title="1 Fishing Trawler (3 squares)">
+        ${statusLine(`
+          <span class="fleet-group ${cruiserCount === 1 ? 'done' : ''}" title="1 fishing trawler, 3 squares">
             <svg viewBox="0 0 34 14" class="fleet-ship-icon fleet-icon-trawler">
               <path d="M 2 7 C 4 3, 8 2, 13 2 L 29 2 Q 32 2 32 5 L 32 9 Q 32 12 29 12 L 13 12 C 8 12, 4 11, 2 7 Z" class="fh-hull"/>
               <rect x="13" y="4" width="10" height="6" rx="1.5" class="fh-cabin"/>
               <circle cx="8" cy="7" r="1.6" class="fh-lamp"/>
               <circle cx="18" cy="7" r="1.8" class="fh-lamp"/>
             </svg>
-            <span>trawler (3)</span>
-            <strong>${cruiserCount}/1</strong>
-          </div>
-
-          <div class="region-chip ${patrolCount === 2 ? 'done' : ''}" title="2 Rowboats (2 squares)">
+            ${dots(cruiserCount, 1)}
+          </span>
+          <span class="fleet-group ${patrolCount === 2 ? 'done' : ''}" title="2 rowboats, 2 squares each">
             <svg viewBox="0 0 26 14" class="fleet-ship-icon fleet-icon-rowboat">
               <line x1="11" y1="2.5" x2="7" y2="0.4" class="fh-oar"/>
               <line x1="11" y1="11.5" x2="7" y2="13.6" class="fh-oar"/>
@@ -1196,31 +1222,17 @@ export class SonarGame {
               <line x1="18" y1="3.5" x2="18" y2="10.5" class="fh-thwart"/>
               <circle cx="6.5" cy="7" r="1.7" class="fh-lamp"/>
             </svg>
-            <span>rowboat (2)</span>
-            <strong>${patrolCount}/2</strong>
-          </div>
-
-          <div class="region-chip ${buoyCount === 3 ? 'done' : ''}" title="3 Lantern Buoys (1 square)">
+            ${dots(patrolCount, 2)}
+          </span>
+          <span class="fleet-group ${buoyCount === 3 ? 'done' : ''}" title="3 lantern buoys, 1 square each">
             <svg viewBox="0 0 16 14" class="fleet-ship-icon fleet-icon-buoy">
               <circle cx="8" cy="7" r="5.5" class="fh-hull"/>
               <circle cx="8" cy="7" r="3.4" class="fh-lamp-halo"/>
               <circle cx="8" cy="7" r="1.8" class="fh-lamp"/>
             </svg>
-            <span>lantern buoy (1)</span>
-            <strong>${buoyCount}/3</strong>
-          </div>
-
-          <div class="region-chip ${totalPlacedShips === TOTAL_SHIP_CELLS ? 'done' : totalPlacedShips > TOTAL_SHIP_CELLS ? 'over' : ''}">
-            <svg viewBox="0 0 14 14" class="fleet-ship-icon fleet-icon-lantern">
-              <path d="M 4.5 3.5 L 7 1.5 L 9.5 3.5 Z" class="fh-hull"/>
-              <rect x="4.2" y="3.5" width="5.6" height="7" rx="1.4" class="fh-lamp-halo"/>
-              <circle cx="7" cy="7" r="1.9" class="fh-lamp"/>
-              <rect x="3.6" y="10.5" width="6.8" height="1.6" rx="0.7" class="fh-hull"/>
-            </svg>
-            <span>boat squares</span>
-            <strong>${totalPlacedShips}/${TOTAL_SHIP_CELLS}</strong>
-          </div>
-        </div>
+            ${dots(buoyCount, 3)}
+          </span>
+        `, `<b class="${totalPlacedShips > TOTAL_SHIP_CELLS ? 'over' : ''}">${totalPlacedShips} of ${TOTAL_SHIP_CELLS}</b>`)}
 
         <!-- Sculptural Tactical Stage Frame -->
         <div class="denge-stage">
@@ -1274,13 +1286,7 @@ export class SonarGame {
           </div>
         </div>
 
-        <!-- Footer Bar with Quick Tips & Minimalist Action Buttons -->
-        <div class="game-footer-bar">
-          <div class="quick-tip">
-            Boats never touch, not even at the corners. The numbers say how many boat squares each line holds. Tap a square to cycle mist, boat and water.
-          </div>
-          <div class="action-btns action-btns-split">
-            <!-- Mobile Mode Pill Switch: Cycle vs Ship vs Water -->
+        <div class="mode-row">
             <div class="sonar-mode-pill" title="How a tap marks a square">
               <button class="sonar-mode-btn ${this.inputMode === 'cycle' ? 'active' : ''}" data-mode="cycle" title="Cycle through mist, boat and water">
                 cycle
@@ -1299,24 +1305,22 @@ export class SonarGame {
                 water
               </button>
             </div>
-
-            <button class="btn-secondary btn-push-right btn-active-ping ${this.activePingsRemaining > 0 ? '' : 'depleted'} ${this.pingArmed ? 'is-armed' : ''}" id="sonar-active-ping-btn" title="Arm the sonar, then tap a misty square to hear what lies beneath">
-              <svg viewBox="0 0 16 16" class="btn-svg-icon">
-                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/>
-                <circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/>
-                <circle cx="8" cy="8" r="1" fill="currentColor"/>
-              </svg>
-              <span>${this.pingArmed ? 'tap a square' : `ping (${this.activePingsRemaining})`}</span>
-            </button>
-
-            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="sonar-hint-btn" style="--cooldown-dur: 2.5s">
-              <span class="btn-cooldown-wipe"></span>
-              <span class="btn-text">hint</span>
-            </button>
-
-            <button class="btn-secondary" id="sonar-reset-btn">${ico("reset")}<span>start fresh</span></button>
-          </div>
         </div>
+
+        ${controls(
+          undoControl('sonar-undo-btn', this),
+          control({
+            id: 'sonar-active-ping-btn',
+            icon: 'ripple',
+            label: this.pingArmed ? 'tap a square' : `ping (${this.activePingsRemaining})`,
+            kind: `${this.activePingsRemaining > 0 ? '' : 'is-spent'} ${this.pingArmed ? 'is-armed' : ''}`,
+            disabled: this.solved,
+            title: 'Arm the sonar, then tap a misty square to hear what lies beneath'
+          }),
+          hintControl('sonar-hint-btn', this, isCooldown, 2.5),
+          resetControl('sonar-reset-btn', this)
+        )}
+        ${tip('Boats never touch, not even at the corners. The numbers say how many boat squares each line holds. Tap a square to cycle mist, boat and water.')}
       </div>
     `);
 
@@ -1346,6 +1350,7 @@ export class SonarGame {
         sound.playClick(460, 0.03);
         this.render();
       } else if (btn.id === 'sonar-active-ping-btn') this.togglePing();
+      else if (btn.id === 'sonar-undo-btn') this.undo();
       else if (btn.id === 'sonar-hint-btn') this.giveHint();
       else if (btn.id === 'sonar-reset-btn') this.resetBoard();
     });

@@ -183,6 +183,7 @@ class Atmosphere {
     set('--card-rgb', s.cardRgb);
     set('--well-rgb', s.wellRgb);
     set('--star-opacity', String(s.stars));
+    set('--daylight', `${Math.round(s.daylight * 100)}%`); // how far each instrument's sky leans to its day colours
     set('--body-core', s.core);
     set('--body-edge', s.edge);
     set('--body-glow-rgb', s.edgeRgb);

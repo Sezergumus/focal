@@ -12,6 +12,7 @@
 import { createRNG } from "./rng.js";
 import { sound } from "./audio.js";
 import { ico } from "./icons.js";
+import { controls, hintControl, resetControl, statusLine, syncControls, tip, undoControl } from "./ui.js";
 import { isTouch, reducedMotion } from "./touch.js";
 
 const GRID_SIZE = 6;
@@ -761,7 +762,7 @@ export class PrismGame {
     if (allSensorsActive && !this.solved) {
       this.solved = true;
       setTimeout(() => sound.playVictory(), 240);
-      if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 900);
+      if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1600);
     }
   }
 
@@ -925,7 +926,7 @@ export class PrismGame {
       visualCells,
       visualSvg,
       metricText: `${this.moves} turns • ${elapsedSec}s`,
-      shareText: `focal • prism (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} turns\n◆ crystals awakened: ${n}/${n}`,
+      shareArt: `🔆✨${"💎".repeat(n)}`,
     };
   }
 
@@ -1149,28 +1150,13 @@ export class PrismGame {
       )
       .join("");
 
-    return `
-      <div class="hud-card">
-        <span class="hud-label">crystals awakened</span>
-        <div class="hud-value ${lit === total ? "ok" : ""}" id="px-hud-lit" style="display:flex;align-items:center;gap:8px;">
-          <span>${lit} / ${total}</span>
-          <span class="px-hud-gems">${crystalIcons}</span>
-        </div>
-      </div>
-      <div class="hud-card" style="text-align: center;">
-        <span class="hud-label">the sunbeam</span>
-        <div class="status-pill ${this.solved ? "solved" : ""}" id="px-hud-status">${this.statusText()}</div>
-      </div>
-      <div class="hud-card" style="text-align: right;">
-        <span class="hud-label">mirror turns</span>
-        <div class="hud-value" id="px-hud-moves">${this.moves} <span style="font-size:12px;opacity:0.7;">turns</span></div>
-      </div>`;
+    return statusLine(this.statusText(), `<span class="px-hud-gems">${crystalIcons}</span><b>${lit} of ${total}</b>`);
   }
 
   statusText() {
     if (this.solved) return `${ico("check")} Every crystal awake`;
     if (this.hitSensorsCount === 0) return "The beam wanders";
-    return `${this.hitSensorsCount} of ${this.sensors.length} crystals lit`;
+    return "The crystals stir";
   }
 
   // Build SVG reflection glints at every mirror vertex & crystal hit point
@@ -1211,7 +1197,7 @@ export class PrismGame {
 
     this.container.innerHTML = `
       <div class="game-panel prism-panel ${this.solved ? "is-solved" : ""}">
-        <div class="prism-hud" id="px-hud">${this.hudHtml()}</div>
+        <div id="px-hud">${this.hudHtml()}</div>
 
         <div class="prism-stage-wrapper">
           <div class="px-board" id="prism-grid-board" style="--px-n: ${GRID_SIZE}">
@@ -1242,22 +1228,17 @@ export class PrismGame {
 
         <div id="px-hint-slot"></div>
 
-        <div class="action-btns" style="justify-content: space-between; align-items: center; margin-top: 4px; flex-wrap: wrap;">
-          <div style="display:flex; gap:8px;">
-            <button id="prism-undo-btn" class="btn-secondary" ${this.history.length === 0 || this.solved ? "disabled" : ""}>${ico("undo")}<span>undo</span></button>
-            <button id="prism-reset-btn" class="btn-secondary" title="Return every mirror to its starting angle">${ico("reset")}<span>start fresh</span></button>
-          </div>
-          <div class="px-legend">
-            <span><i class="px-lg px-lg-mirror"></i>turn</span>
+        ${controls(
+          undoControl("prism-undo-btn", this),
+          hintControl("prism-hint-btn", this, isCooldown, remSec || 3),
+          resetControl("prism-reset-btn", this),
+        )}
+        ${tip(`Tap a mirror to turn it and guide the sunbeam through every crystal.
+          <span class="px-legend">
+            <span><i class="px-lg px-lg-mirror"></i>turns</span>
             <span><i class="px-lg px-lg-fixed"></i>bolted</span>
             <span><i class="px-lg px-lg-stone"></i>pillar</span>
-          </div>
-          <button id="prism-hint-btn" class="btn-secondary btn-hint ${isCooldown ? "cooldown-active" : ""}"
-                  style="--cooldown-dur: ${remSec}s" ${isCooldown ? "disabled" : ""}>
-            <span class="btn-text">hint (${this.hintsUsed})</span>
-            <span class="btn-cooldown-wipe"></span>
-          </button>
-        </div>
+          </span>`)}
       </div>
     `;
 
@@ -1288,15 +1269,12 @@ export class PrismGame {
     this.hintCooldownTimer = null;
     const btn = this.container.querySelector("#prism-hint-btn");
     if (!btn) return;
-    btn.querySelector(".btn-text").textContent = `hint (${this.hintsUsed})`;
     const remaining = this.hintCooldownUntil - Date.now();
     if (remaining > 0) {
       btn.classList.add("cooldown-active");
-      btn.setAttribute("disabled", "");
       btn.style.setProperty("--cooldown-dur", `${remaining / 1000}s`);
       this.hintCooldownTimer = setTimeout(() => {
         btn.classList.remove("cooldown-active");
-        btn.removeAttribute("disabled");
       }, remaining);
     }
   }
@@ -1534,12 +1512,7 @@ export class PrismGame {
     const hud = root.querySelector("#px-hud");
     if (hud) hud.innerHTML = this.hudHtml();
 
-    const undoBtn = root.querySelector("#prism-undo-btn");
-    if (undoBtn) {
-      if (this.history.length === 0 || this.solved)
-        undoBtn.setAttribute("disabled", "");
-      else undoBtn.removeAttribute("disabled");
-    }
+    syncControls(root, "prism", this);
 
     const hintSlot = root.querySelector("#px-hint-slot");
     if (hintSlot) {

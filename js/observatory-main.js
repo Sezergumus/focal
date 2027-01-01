@@ -2,7 +2,7 @@
 // Narrative & sensory atmosphere for FOCAL: The Gentle Observatory.
 // A calm hilltop observatory where the player (the Observer) tunes four instruments each day.
 
-import { haptic, isTouch } from "./touch.js";
+import { haptic, isTouch, reducedMotion } from "./touch.js";
 import {
   getTodayDateString,
   getDailyIssueNumber,
@@ -21,6 +21,25 @@ import { PrismGame } from "./game-prism.js";
 import { KnotGame } from "./game-knot.js";
 import { CircuitGame } from "./game-circuit.js";
 import { SpectrumGame } from "./game-spectrum.js";
+
+// The modern clipboard only exists on https; the old way still works everywhere else
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.readOnly = true;
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+    document.body.append(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+}
 
 const GAME_KEYS = [
   "denge",
@@ -278,6 +297,56 @@ const ROUTE_ALIASES = {
   "#spektrum": "spectrum",
 };
 
+const SITE = "focal.sezergumus.dev";
+const SHARE_ICONS = {
+  denge: "⚖️",
+  sonar: "📡",
+  resonance: "〰️",
+  eko: "🏔️",
+  prism: "💎",
+  knot: "✨",
+  circuit: "💡",
+  spectrum: "🎵",
+};
+
+// The note a player sends to friends. Everyone gets the same puzzle, so it must never show the answer.
+function shareNote(gameKey, summary, allDone) {
+  const day = summary.seed.startsWith("DAY-") ? `#${summary.seed.slice(4)}` : formatSeedLabel(summary.seed);
+  return [
+    `Focal ${day} · ${MODULE_NAMES[gameKey]} ${SHARE_ICONS[gameKey]}`,
+    summary.shareArt,
+    winLine(gameKey, summary),
+    allDone && `${"🏮".repeat(GAME_KEYS.length)} ${GAME_KEYS.length}/${GAME_KEYS.length} today`,
+    SITE,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+// The headline of the finish sheet
+const WIN_TITLES = {
+  denge: "Balance is level",
+  sonar: "Sonar is clear",
+  resonance: "Resonance is calm",
+  eko: "Echo is in tune",
+  prism: "Prism is awake",
+  knot: "Knot is undone",
+  circuit: "Circuit is lit",
+  spectrum: "Spectrum is in tune",
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// "1 min 34 s, 18 moves, no hints"
+function winLine(gameKey, summary) {
+  if (gameKey === "eko") return `${summary.stat1Value} clear echoes, ${summary.stat2Value} average drift`;
+  const min = Math.floor(summary.timeSec / 60);
+  const sec = summary.timeSec % 60;
+  const time = [min && `${min} min`, (sec || !min) && `${sec} s`].filter(Boolean).join(" ");
+  const turns = gameKey === "prism" || gameKey === "circuit" ? "turn" : "move";
+  return `${time}, ${plural(summary.moves, turns)}, ${summary.hints ? plural(summary.hints, "hint") : "no hints"}`;
+}
+
 const GAME_TO_HASH = {
   hub: "#hub",
   denge: "#balance",
@@ -454,6 +523,7 @@ export class ObservatoryApp {
     if (this.playMode === mode && this.currentEndlessSeed) return;
     if (playAudio) sound.playClick(480, 0.05, "triangle", 0.08);
     this.playMode = mode;
+    this.hideWinSheet();
 
     if (this.playMode === "endless" && !this.currentEndlessSeed) {
       this.currentEndlessSeed = getRandomArchiveSeed(this.recentEndlessSeeds);
@@ -471,6 +541,7 @@ export class ObservatoryApp {
   }
 
   nextRandomEndlessPuzzle() {
+    this.hideWinSheet();
     sound.playClick(540, 0.05, "triangle", 0.08);
     this.playMode = "endless";
     this.currentEndlessSeed = getRandomArchiveSeed(this.recentEndlessSeeds);
@@ -535,6 +606,7 @@ export class ObservatoryApp {
   }
 
   renderHubView(playAudio = true) {
+    this.hideWinSheet();
     if (playAudio) sound.playClick(440, 0.06, "triangle", 0.07);
     if (this.activeGameKey && this.games[this.activeGameKey]?.destroy) {
       this.games[this.activeGameKey].destroy();
@@ -542,6 +614,7 @@ export class ObservatoryApp {
     this.currentView = "hub";
     ambient.setDucked(false);
     document.title = PAGE_TITLES.hub;
+    this.setSky(null);
     this.hubViewEl?.classList.remove("hidden");
     this.gameViewEl?.classList.add("hidden");
     document
@@ -551,6 +624,7 @@ export class ObservatoryApp {
   }
 
   renderGameView(gameKey, playAudio = true) {
+    this.hideWinSheet();
     if (playAudio) sound.playClick(520, 0.06, "triangle", 0.08);
     if (this.activeGameKey && this.games[this.activeGameKey]?.destroy) {
       this.games[this.activeGameKey].destroy();
@@ -567,6 +641,8 @@ export class ObservatoryApp {
     this.currentView = "game";
     ambient.setDucked(LISTENING_GAMES.includes(gameKey));
     document.title = PAGE_TITLES[gameKey] || "Focal";
+    this.setSky(gameKey);
+    this.setInfoOpen(false);
     const switchLabel = document.getElementById("game-switch-label");
     if (switchLabel)
       switchLabel.textContent = MODULE_NAMES[gameKey].toLowerCase();
@@ -590,6 +666,8 @@ export class ObservatoryApp {
           </div>
         </div>
       `;
+      // Phones show the rules on the first visit; afterwards they and the story sit behind "rules and sound" in the game menu
+      loreEl.classList.toggle("is-first-visit", this.isFirstVisit(gameKey));
     }
 
     this.updateClockAndProgressUI();
@@ -598,6 +676,47 @@ export class ObservatoryApp {
     if (gameKey === "eko") {
       setTimeout(() => this.games.eko.playCurrentTargetEcho(), 280);
     }
+  }
+
+  // Each instrument has its own sky colours in styles.css. The old sky melts into the new one:
+  // a still copy of it fades out on top, which phones can do without repainting.
+  setSky(gameKey) {
+    const { body } = document;
+    const loading = !this.skyShown; // nothing to fade from on the first page
+    this.skyShown = true;
+    if ((body.dataset.game || null) === gameKey) return;
+    const sky = document.querySelector(".sky");
+    if (sky && !loading) {
+      document.querySelectorAll(".sky-leaving").forEach((el) => el.remove());
+      const old = document.createElement("div");
+      old.className = "sky-leaving";
+      old.style.backgroundImage = getComputedStyle(sky).backgroundImage;
+      old.addEventListener("animationend", () => old.remove());
+      sky.after(old);
+      setTimeout(() => old.remove(), 1200);
+    }
+    if (gameKey) body.dataset.game = gameKey;
+    else delete body.dataset.game;
+  }
+
+  isFirstVisit(gameKey) {
+    try {
+      const key = `focal_story_${gameKey}`;
+      if (localStorage.getItem(key)) return false;
+      localStorage.setItem(key, "1");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // On phones the top navigation and the story fold away behind "rules and sound" in the game menu
+  setInfoOpen(open) {
+    document.body.classList.toggle("game-info-open", open);
+    const item = document.getElementById("btn-game-info");
+    if (!item) return;
+    item.setAttribute("aria-expanded", String(open));
+    item.textContent = open ? "hide rules and sound" : "rules and sound";
   }
 
   bindUI() {
@@ -617,10 +736,13 @@ export class ObservatoryApp {
         switchMenu.classList.toggle("hidden", !open);
         switchBtn.setAttribute("aria-expanded", String(open));
       };
-      switchMenu.innerHTML = GAME_KEYS.map(
-        (k) =>
-          `<button class="game-switch-item" role="menuitem" data-switch-game="${k}">${MODULE_NAMES[k]}</button>`,
-      ).join("");
+      // Phones keep the rules, the story and the sound switches behind the last item
+      switchMenu.innerHTML =
+        GAME_KEYS.map(
+          (k) =>
+            `<button class="game-switch-item" role="menuitem" data-switch-game="${k}">${MODULE_NAMES[k]}</button>`,
+        ).join("") +
+        `<button id="btn-game-info" class="game-switch-item" role="menuitem" aria-expanded="false">rules and sound</button>`;
       switchBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         switchMenu
@@ -639,6 +761,13 @@ export class ObservatoryApp {
         setOpen(false);
         const hash = GAME_TO_HASH[item.dataset.switchGame];
         if (hash) this.navigateTo(hash);
+      });
+      document.getElementById("btn-game-info")?.addEventListener("click", () => {
+        const banner = document.getElementById("stage-lore-banner");
+        const open = !document.body.classList.contains("game-info-open");
+        banner?.classList.remove("is-first-visit");
+        this.setInfoOpen(open);
+        if (open) window.scrollTo({ top: 0 });
       });
       document.addEventListener("click", () => setOpen(false));
       document.addEventListener("keydown", (e) => {
@@ -806,41 +935,57 @@ export class ObservatoryApp {
       if (e.target === howToModal) howToModal.classList.add("hidden");
     });
 
-    // Win modal
-    const winModal = document.getElementById("win-modal");
-    document.getElementById("close-win-btn")?.addEventListener("click", () => {
-      winModal.classList.add("hidden");
+    // Finish sheet
+    document.getElementById("close-win-btn")?.addEventListener("click", () => this.hideWinSheet());
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.hideWinSheet();
     });
-    winModal?.addEventListener("click", (e) => {
-      if (e.target === winModal) winModal.classList.add("hidden");
-    });
+    document.getElementById("win-backdrop")?.addEventListener("click", () => this.hideWinSheet());
 
-    document.getElementById("btn-copy-share")?.addEventListener("click", () => {
+    document.getElementById("btn-copy-share")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
       if (!this.lastWinSummary) return;
-      navigator.clipboard
-        .writeText(`${this.lastWinSummary.shareText}\n- the gentle observatory`)
-        .then(() => {
-          const btn = document.getElementById("btn-copy-share");
-          btn.innerHTML = `${ico("check")}<span>note copied</span>`;
-          setTimeout(() => {
-            btn.innerHTML = `<span>share this note</span>`;
-          }, 2000);
-        });
+      const allDone = this.playMode === "daily" && this.solvedToday.size === GAME_KEYS.length;
+      const text = shareNote(this.activeGameKey, this.lastWinSummary, allDone);
+      // Phones open their own share menu, computers copy the note
+      if (isTouch && navigator.share) {
+        try {
+          return await navigator.share({ text });
+        } catch (err) {
+          if (err.name === "AbortError") return; // closed by the player
+        }
+      }
+      btn.textContent = (await copyText(text)) ? "copied" : "could not copy";
+      setTimeout(() => (btn.textContent = "share"), 2000);
     });
 
     document.getElementById("btn-win-next")?.addEventListener("click", () => {
-      winModal.classList.add("hidden");
-      if (this.playMode === "endless") {
-        this.nextRandomEndlessPuzzle();
-      } else {
-        this.setPlayMode("endless");
-      }
+      const next = this.nextUnsolved();
+      this.hideWinSheet();
+      if (this.playMode === "endless") this.nextRandomEndlessPuzzle();
+      else if (next) this.navigateTo(GAME_TO_HASH[next]);
+      else this.setPlayMode("endless");
+    });
+
+    document.getElementById("btn-win-mode")?.addEventListener("click", () => {
+      this.setPlayMode(this.playMode === "endless" ? "daily" : "endless");
     });
 
     document.getElementById("btn-win-hub")?.addEventListener("click", () => {
-      winModal.classList.add("hidden");
       this.navigateTo("#hub");
     });
+  }
+
+  hideWinSheet() {
+    document.getElementById("win-modal")?.classList.add("hidden");
+    document.body.classList.remove("has-win-sheet");
+  }
+
+  // The next instrument of the day that still waits, going round from the current one
+  nextUnsolved() {
+    const at = GAME_KEYS.indexOf(this.activeGameKey);
+    const round = [...GAME_KEYS.slice(at + 1), ...GAME_KEYS.slice(0, at)];
+    return round.find((key) => !this.solvedToday.has(key));
   }
 
   updateClockAndProgressUI() {
@@ -925,6 +1070,10 @@ export class ObservatoryApp {
           cardStatus.innerHTML = isDone ? `in tune` : "ready to tune";
           cardStatus.classList.toggle("is-solved", isDone);
         }
+        // A tuned instrument keeps its little scene lit
+        cardStatus
+          .closest(".instrument-card")
+          ?.classList.toggle("is-tuned", isDone && !isEndless);
       }
     });
   }
@@ -1022,103 +1171,55 @@ export class ObservatoryApp {
     this.updateClockAndProgressUI();
     this.lastWinSummary = summary;
 
+    // The board glows for a moment before this opens; stay quiet if the player has left meanwhile
+    if (this.currentView !== "game" || this.activeGameKey !== gameKey) return;
+    this.showWinSheet(gameKey, summary);
+  }
+
+  showWinSheet(gameKey, summary) {
     const isEndless = this.playMode === "endless";
-    const winBody = document.getElementById("win-modal-body");
-    if (winBody) {
-      const cols = summary.gridCols || 5;
-      const cellsHtml = (summary.visualCells || [])
-        .map((c) => {
-          const cls = typeof c === "string" ? c : c?.type || "empty";
-          const lbl =
-            typeof c === "object" && c?.label
-              ? c.label
-              : cls === "pivot"
-                ? ico("ripple")
-                : "";
-          return `<span class="win-vcell ${cls}">${lbl}</span>`;
-        })
-        .join("");
+    const next = this.nextUnsolved();
+    const done = this.solvedToday.size;
+    const allDone = !isEndless && !next;
 
-      const modulesHtml = GAME_KEYS.map((k) => {
-        const done = this.solvedToday.has(k);
-        const isCurrent = k === gameKey;
-        return `
-          <button class="win-mod-pill ${done ? "done" : ""} ${isCurrent ? "current" : ""}" data-win-jump="${k}">
-            <span class="win-mod-dot"></span>
-            <span>${MODULE_NAMES[k]}</span>
-          </button>
-        `;
-      }).join("");
+    const lamps = GAME_KEYS.map(
+      (key) => `<i class="${this.solvedToday.has(key) ? "on" : ""}"></i>`,
+    ).join("");
+    document.getElementById("win-modal-body").innerHTML = `
+      <div class="win-sheet-top">
+        <h2 id="win-title">${WIN_TITLES[gameKey]}</h2>
+        ${isEndless ? "" : `<div class="win-sheet-lamps" role="img" aria-label="${done} of ${GAME_KEYS.length} done today">${lamps}</div>`}
+      </div>
+      ${summary.story ? `<p class="win-sheet-story">${summary.story}</p>` : ""}
+      <p class="win-sheet-line">${winLine(gameKey, summary)}</p>
+      ${allDone ? `<p class="win-sheet-line">All ${GAME_KEYS.length} instruments are in tune today</p>` : ""}
+    `;
 
-      const statLabel = (label, fallback) => label || fallback;
-      const gameName = (
-        summary.gameName || MODULE_NAMES[gameKey]
-      ).toLowerCase();
+    const label = isEndless ? "Another one" : next ? `Next: ${MODULE_NAMES[next]}` : "Wander the archive";
+    document.getElementById("btn-win-next").innerHTML = `<span>${label}</span>${ico("beam")}`;
+    const modeBtn = document.getElementById("btn-win-mode");
+    modeBtn.textContent = isEndless ? "today" : "archive";
+    modeBtn.classList.toggle("hidden", allDone);
 
-      winBody.innerHTML = `
-        <div class="win-meta-row">
-          <span class="win-pill-soft">${formatSeedLabel(summary.seed)}</span>
-          <span class="win-pill-soft">${isEndless ? "a pleasant wander" : "in tune"}</span>
-        </div>
+    const sheet = document.getElementById("win-modal");
+    sheet.classList.remove("hidden");
+    document.body.style.setProperty("--win-sheet", `${sheet.offsetHeight}px`);
+    document.body.classList.add("has-win-sheet");
+    this.keepBoardInView(sheet);
+  }
 
-        <div class="win-hero-block">
-          <h2 class="win-lead">The ${gameName} has found its harmony</h2>
-          <p class="win-note">${summary.subtitle || "Beautifully tuned. The room feels a little warmer now."}</p>
-        </div>
-
-        <div class="win-stats-strip">
-          <div class="win-stat-box">
-            <span class="win-stat-lbl">${statLabel(summary.stat1Label, "time")}</span>
-            <strong class="win-stat-val">${summary.stat1Value || "-"}</strong>
-          </div>
-          <div class="win-stat-box">
-            <span class="win-stat-lbl">${statLabel(summary.stat2Label, "moves")}</span>
-            <strong class="win-stat-val">${summary.stat2Value ?? "0"}</strong>
-          </div>
-          <div class="win-stat-box">
-            <span class="win-stat-lbl">${statLabel(summary.stat3Label, "hints")}</span>
-            <strong class="win-stat-val highlight">${summary.stat3Value ?? "0"}</strong>
-          </div>
-        </div>
-
-        <div class="win-matrix-showcase" style="margin:20px 0;">
-          ${
-            summary.visualSvg
-              ? `<div class="win-visual-svg">${summary.visualSvg}</div>`
-              : `<div class="win-visual-matrix" style="--cols:${cols}; grid-template-columns: repeat(${cols}, minmax(0, 1fr));">
-            ${cellsHtml}
-          </div>`
-          }
-        </div>
-
-        <div class="win-daily-progress-block">
-          <div class="win-progress-head">
-            <span>${isEndless ? "from the archive" : "today's instruments"}</span>
-            <strong>${isEndless ? ico("moon") : `${this.solvedToday.size} / ${GAME_KEYS.length} in tune`}</strong>
-          </div>
-          <div class="win-mod-pills-row">
-            ${modulesHtml}
-          </div>
-        </div>
-      `;
-
-      winBody.querySelectorAll("[data-win-jump]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const targetKey = btn.dataset.winJump;
-          document.getElementById("win-modal")?.classList.add("hidden");
-          const hash = GAME_TO_HASH[targetKey];
-          if (hash) this.navigateTo(hash);
-        });
-      });
+  // Phones: bring the solved board up so the sheet does not cover it
+  keepBoardInView(sheet) {
+    const panel = this.stageEl.firstElementChild;
+    if (!panel || !window.matchMedia("(max-width: 640px)").matches) return;
+    const rects = [...panel.children]
+      .filter((el) => !el.matches(".mode-row, .game-controls, .game-tip, [class*=hint]"))
+      .map((el) => el.getBoundingClientRect());
+    const covered = Math.max(...rects.map((r) => r.bottom)) + 12 - (window.innerHeight - sheet.offsetHeight);
+    const room = Math.min(...rects.map((r) => r.top)) - 12;
+    if (covered > 0 && room > 0) {
+      window.scrollBy({ top: Math.min(covered, room), behavior: reducedMotion() ? "auto" : "smooth" });
     }
-
-    const nextBtn = document.getElementById("btn-win-next");
-    if (nextBtn) {
-      nextBtn.classList.remove("hidden");
-      nextBtn.innerHTML = `<span>${isEndless ? "another sky" : "wander the archive"}</span>${ico("beam")}`;
-    }
-
-    document.getElementById("win-modal")?.classList.remove("hidden");
   }
 }
 

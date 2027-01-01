@@ -11,6 +11,7 @@
 import { createRNG } from './rng.js';
 import { sound } from './audio.js';
 import { ico } from './icons.js';
+import { controls, hintControl, resetControl, statusLine, tip, undoControl } from './ui.js';
 import { patchPanel } from './patch.js';
 import { haptic, reducedMotion } from './touch.js';
 
@@ -44,6 +45,9 @@ function swayView(x, y) {
     comY: OVERLAY_MID + clamp(y * 16, OVERLAY_MID - 20)
   };
 }
+
+// The share note shows the day's regions, never where the weights go
+const REGION_EMOJI = ["🟦", "🟪", "🟩", "🟧"];
 
 const REGION_PALETTE = [
   {
@@ -511,7 +515,7 @@ export class DengeGame {
       sound.playVictory();
       this.render();
       if (this.onWin) {
-        setTimeout(() => this.onWin(this.getShareSummary()), 450);
+        setTimeout(() => this.onWin(this.getShareSummary()), 1600);
       }
       return;
     }
@@ -612,7 +616,7 @@ export class DengeGame {
         if (state.isWin) {
           this.solved = true;
           sound.playVictory();
-          if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 450);
+          if (this.onWin) setTimeout(() => this.onWin(this.getShareSummary()), 1600);
         }
         this.render();
         return;
@@ -624,20 +628,15 @@ export class DengeGame {
 
   getShareSummary() {
     const elapsedSec = Math.max(1, Math.round((Date.now() - this.startTime) / 1000));
-    const gridLines = [];
     const visualCells = [];
     for (let r = 0; r < GRID_SIZE; r++) {
-      let line = '';
       for (let c = 0; c < GRID_SIZE; c++) {
         if (this.board[r][c] === 1) {
-          line += '⚫';
           visualCells.push('active');
         } else {
-          line += '⬛';
           visualCells.push('empty');
         }
       }
-      gridLines.push(line);
     }
     return {
       gameName: 'BALANCE',
@@ -655,36 +654,22 @@ export class DengeGame {
       gridCols: GRID_SIZE,
       visualCells,
       metricText: `${this.moves} moves • ${elapsedSec}s`,
-      shareText: `focal • balance (${this.seed})\n⏱ ${elapsedSec}s | ${this.moves} moves\n${gridLines.join('\n')}`
+      shareArt: this.regions.map((row) => row.map((id) => REGION_EMOJI[id]).join('')).join('\n'),
     };
   }
 
-  getBalanceGuidance(netX, netY, count, hasConflict, isPreview) {
-    if (hasConflict) {
-      return 'two counterweights are touching: give them a little space';
+  leanText(state) {
+    const { netX, netY, weights } = state;
+    if (state.conflicts.size > 0) return 'Two weights are touching';
+    const lean = [netY < 0 ? 'north' : netY > 0 ? 'south' : '', netX < 0 ? 'west' : netX > 0 ? 'east' : '']
+      .filter(Boolean)
+      .join('-');
+    const isPreview = Boolean(state.hoverPreview);
+    if (!lean) {
+      if (weights.length < NUM_WEIGHTS) return 'Level so far';
+      return isPreview ? 'This would settle the tower' : 'The tower stands level';
     }
-    if (netX === 0 && netY === 0 && count === NUM_WEIGHTS) {
-      return isPreview
-        ? 'this square would settle the tower'
-        : 'the tower stands in equilibrium';
-    }
-    const dirs = [];
-    if (netY < 0) dirs.push('north');
-    if (netY > 0) dirs.push('south');
-    if (netX < 0) dirs.push('west');
-    if (netX > 0) dirs.push('east');
-
-    if (dirs.length === 0) {
-      return `centered so far, ${count}/${NUM_WEIGHTS} counterweights placed`;
-    }
-    const pull = [];
-    if (netY < 0) pull.push('south');
-    if (netY > 0) pull.push('north');
-    if (netX < 0) pull.push('east');
-    if (netX > 0) pull.push('west');
-
-    const lean = isPreview ? 'it would lean' : 'the tower leans';
-    return `${lean} <strong>${dirs.join('-')}</strong>: add weight toward <strong>${pull.join('-')}</strong>`;
+    return `${isPreview ? 'Would lean' : 'Leaning'} <strong>${lean}</strong>`;
   }
 
   // Top Brass Spirit Vial & Lighthouse Pendulum Chamber
@@ -702,11 +687,6 @@ export class DengeGame {
 
     return `
       <div class="bl-chamber ${isEquilibrium ? 'is-still' : hasConflict ? 'is-clash' : ''}" id="denge-chamber">
-        <div class="bl-chamber-top">
-          <span class="bl-chamber-title">The tower&rsquo;s sway</span>
-          <span class="bl-weight-count ${state.realWeights.length === NUM_WEIGHTS ? 'is-full' : ''}">${state.realWeights.length}/${NUM_WEIGHTS} weights settled</span>
-        </div>
-
         <svg viewBox="0 0 380 62" class="bl-chamber-svg" preserveAspectRatio="xMidYMid meet">
           <defs>
             <linearGradient id="bl-vial-glass" x1="0" y1="0" x2="0" y2="1">
@@ -768,10 +748,6 @@ export class DengeGame {
             </g>
           </g>
         </svg>
-
-        <div id="denge-guidance-text" class="bl-chamber-caption ${this.solved ? 'done' : hasConflict ? 'over' : ''}">
-          ${this.getBalanceGuidance(state.netX, state.netY, state.weights.length, hasConflict, Boolean(state.hoverPreview))}
-        </div>
       </div>
     `;
   }
@@ -881,19 +857,14 @@ export class DengeGame {
 
     const fresh = patchPanel(this, `
       <div class="game-panel denge-panel ${this.solved ? 'is-solved' : ''}">
-        <!-- Top Spirit Level & Pendulum Chamber -->
-        ${this.renderPendulumChamber(state)}
+        ${statusLine(
+          this.leanText(state),
+          REGION_PALETTE.map((reg, idx) => `<i class="status-dot-mark ${regionCounts[idx] === 1 ? 'on' : ''}" style="--dot:${reg.border}" title="${reg.label}"></i>`).join('')
+            + `<b>${state.realWeights.length} of ${NUM_WEIGHTS}</b>`
+        )}
 
-        <!-- Region Inlay Legend -->
-        <div class="denge-regions-bar">
-          ${REGION_PALETTE.map((reg, idx) => `
-            <div class="region-chip ${regionCounts[idx] === 1 ? 'done' : ''}">
-              <span class="region-dot" style="background:${reg.border}; box-shadow: 0 0 6px ${reg.border};"></span>
-              <span>${reg.label}</span>
-              <strong>${regionCounts[idx] === 1 ? '1/1' : '0/1'}</strong>
-            </div>
-          `).join('')}
-        </div>
+        <!-- Spirit Level & Pendulum -->
+        ${this.renderPendulumChamber(state)}
 
         <!-- 6x6 3D Cedar & Brass Gimbal Stage -->
         <div class="denge-stage">
@@ -906,20 +877,7 @@ export class DengeGame {
           </div>
         </div>
 
-        ${this.hintMessage ? `
-          <div class="res-hint-banner ${this.hintIsError ? 'error' : 'active'}" id="denge-hint-banner" title="Click to dismiss">
-            <span class="res-hint-badge">${this.hintIsError ? ico("ripple") : ico("lantern")}</span>
-            <span class="res-hint-text">${this.hintMessage}</span>
-          </div>
-        ` : ''}
-
-        <div class="game-footer-bar">
-          <div class="quick-tip">
-            one counterweight in each open inlay. They never touch.
-            <span class="mouse-only">Right-click crosses a square out.</span>
-            <span class="touch-only">Hold and glide to feel the tower lean.</span>
-          </div>
-          <div class="action-btns action-btns-split">
+        <div class="mode-row">
             <div class="sonar-mode-pill touch-only">
               <button class="sonar-mode-btn ${this.inputMode === 'weight' ? 'active' : ''}" data-mode="weight">
                 <svg viewBox="0 0 14 14" class="mode-icon"><circle cx="7" cy="7" r="5.2" fill="none" stroke="#ffd978" stroke-width="1.6"/><circle cx="7" cy="7" r="2.2" fill="#ffd978"/></svg>
@@ -930,14 +888,23 @@ export class DengeGame {
                 cross out
               </button>
             </div>
-            <button class="btn-secondary" id="denge-undo-btn" ${this.history.length === 0 || this.solved ? 'disabled' : ''}>${ico("undo")}<span>undo</span></button>
-            <button class="btn-secondary btn-hint ${isCooldown ? 'cooldown-active' : ''}" id="denge-hint-btn" style="--cooldown-dur: 3s">
-              <span class="btn-cooldown-wipe"></span>
-              <span class="btn-text">hint</span>
-            </button>
-            <button class="btn-secondary" id="denge-reset-btn">${ico("reset")}<span>start fresh</span></button>
-          </div>
         </div>
+
+        ${this.hintMessage ? `
+          <div class="res-hint-banner ${this.hintIsError ? 'error' : 'active'}" id="denge-hint-banner" title="Click to dismiss">
+            <span class="res-hint-badge">${this.hintIsError ? ico("ripple") : ico("lantern")}</span>
+            <span class="res-hint-text">${this.hintMessage}</span>
+          </div>
+        ` : ''}
+
+        ${controls(
+          undoControl('denge-undo-btn', this),
+          hintControl('denge-hint-btn', this, isCooldown),
+          resetControl('denge-reset-btn', this),
+        )}
+        ${tip(`One counterweight in each color, and they never touch. Keep the tower level.
+          <span class="mouse-only">Right-click crosses a square out.</span>
+          <span class="touch-only">Hold and glide to feel the tower lean.</span>`)}
       </div>
     `);
 
@@ -1144,7 +1111,7 @@ export class DengeGame {
       .join('');
   }
 
-  // Live preview: refresh the lines and caption, then let the spring carry the tower over
+  // Live preview: refresh the lines and status, then let the spring carry the tower over
   updateHoverVisuals() {
     const panel = this.panelEl;
     if (!panel) return;
@@ -1153,13 +1120,7 @@ export class DengeGame {
     const isEquilibrium = isCentered && state.weights.length === NUM_WEIGHTS && state.conflicts.size === 0;
 
     panel.querySelector('#denge-chamber').classList.toggle('is-still', isEquilibrium);
-    panel.querySelector('#denge-guidance-text').innerHTML = this.getBalanceGuidance(
-      state.netX,
-      state.netY,
-      state.weights.length,
-      state.conflicts.size > 0,
-      Boolean(state.hoverPreview)
-    );
+    panel.querySelector('.status-text').innerHTML = this.leanText(state);
     panel.querySelector('#denge-tension-lines').innerHTML = this.renderTensionLines(state);
     panel.querySelector('#denge-com-svg').classList.toggle('is-centered', isCentered);
     this.swayTo(state.netX, state.netY);
